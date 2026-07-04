@@ -179,6 +179,8 @@ def update_desired_policy(ip, body, current_status=None, desired_file=None, now_
     elif command == "clear_all":
         policy["daily_limit_minutes"] = None
         policy["bedtime_windows"] = []
+    elif command == "set_monitored_users":
+        policy["monitored_users"] = clean_user_list(body.get("monitored_users", []))
     elif command == "apply_policy":
         policy = dict(body["policy"])
     else:
@@ -297,6 +299,7 @@ def is_policy_command(body):
         "clear_usage_limit",
         "clear_lock_times",
         "clear_all",
+        "set_monitored_users",
     }
 
 
@@ -406,16 +409,75 @@ def query_status(ip, port=9999):
 
 def time_remaining_from_status(status):
     policy = status.get("policy")
-    if not policy or not policy.get("daily_limit_minutes"):
+    if not policy or policy.get("daily_limit_minutes") is None:
         return "No limits set"
     used_seconds = today_usage_seconds_from_status(status)
-    remaining_seconds = policy["daily_limit_minutes"] * 60 - used_seconds
-    remaining_minutes = max(0, int(remaining_seconds / 60))
-    return f"{remaining_minutes} minutes"
+    remaining_minutes = remaining_minutes_for_display(policy["daily_limit_minutes"], used_seconds)
+    return format_remaining_minutes(remaining_minutes)
+
+
+def remaining_minutes_for_display(daily_limit_minutes, used_seconds):
+    remaining_seconds = int(daily_limit_minutes) * 60 - int(used_seconds)
+    if remaining_seconds <= 0:
+        return 0
+    return int((remaining_seconds + 59) / 60)
+
+
+def format_remaining_minutes(minutes):
+    unit = "minute" if minutes == 1 else "minutes"
+    return f"{minutes} {unit}"
+
+
+def temporary_unlock_from_status(status):
+    state = status.get("state", {}) if status else {}
+    unlock_until = state.get("temporary_unlock_until")
+    if not unlock_until:
+        return None
+    try:
+        deadline = datetime.fromisoformat(unlock_until)
+    except ValueError:
+        return str(unlock_until)
+    return f"Until {deadline:%H:%M} today"
 
 
 def current_user_from_status(status):
     return status.get("current_user")
+
+
+def clean_user_list(users):
+    if isinstance(users, str):
+        users = users.split(",")
+    cleaned = []
+    seen = set()
+    for user in users or []:
+        value = str(user).strip()
+        if not value or value in seen:
+            continue
+        cleaned.append(value)
+        seen.add(value)
+    return cleaned
+
+
+def monitored_user_candidates_from_status(status, fallback_users=None):
+    candidates = []
+    policy = status.get("policy") or {} if status else {}
+    state = status.get("state", {}) if status else {}
+    candidates.extend(policy.get("monitored_users") or [])
+    candidates.extend(fallback_users or [])
+    candidates.extend((state.get("usage_seconds_by_user") or {}).keys())
+    current_user = status.get("current_user") if status else None
+    if current_user:
+        candidates.append(current_user)
+    return clean_user_list(candidates)
+
+
+def account_row_candidates_from_status(status, fallback_users=None):
+    candidates = []
+    for user in monitored_user_candidates_from_status(status, fallback_users):
+        if any(_name_matches(existing, user) for existing in candidates):
+            continue
+        candidates.append(user)
+    return candidates
 
 
 def _username_variants(username):
@@ -432,6 +494,14 @@ def _username_variants(username):
 
 def _name_matches(configured, actual):
     return bool(_username_variants(configured) & _username_variants(actual))
+
+
+def _usage_seconds_for_display_user(usage, username):
+    return sum(
+        int(seconds)
+        for used_username, seconds in usage.items()
+        if _name_matches(username, used_username)
+    )
 
 
 def format_usage_duration(seconds):
@@ -467,6 +537,48 @@ def today_usage_from_status(status, fallback_monitored_users=None):
     return format_usage_duration(today_usage_seconds_from_status(status, fallback_monitored_users))
 
 
+def account_usage_rows_from_status(status, fallback_users=None):
+    if not status:
+        return []
+    policy = status.get("policy") or {}
+    state = status.get("state", {})
+    usage = state.get("usage_seconds_by_user") or {}
+    monitored_users = monitored_users_from_status(status)
+    current_user = status.get("current_user")
+    daily_limit = policy.get("daily_limit_minutes")
+    rows = []
+    for username in account_row_candidates_from_status(status, fallback_users):
+        is_active = bool(current_user and _name_matches(username, current_user))
+        is_monitored = (
+            any(_name_matches(monitored_user, username) for monitored_user in monitored_users)
+            if monitored_users
+            else True
+        )
+        used_seconds = _usage_seconds_for_display_user(usage, username)
+        if is_active and is_monitored:
+            status_label = "Active, monitored"
+        elif is_active:
+            status_label = "Active (not monitored)"
+        elif is_monitored:
+            status_label = "Monitored"
+        else:
+            status_label = "Not monitored"
+        if not is_monitored:
+            remaining = "-"
+        elif daily_limit is not None:
+            remaining_minutes = remaining_minutes_for_display(daily_limit, used_seconds)
+            remaining = format_remaining_minutes(remaining_minutes)
+        else:
+            remaining = "No limit"
+        rows.append({
+            "username": username,
+            "status": status_label,
+            "today_usage": format_usage_duration(used_seconds),
+            "time_remaining": remaining,
+        })
+    return rows
+
+
 def monitored_users_from_status(status):
     policy = status.get("policy") or {} if status else {}
     return [
@@ -492,6 +604,10 @@ def client_status_from_status(status):
     lock_reason = state.get("active_lock_reason")
     if lock_reason:
         return f"Locked ({lock_reason})"
+    temporary_unlock = temporary_unlock_from_status(status)
+    if temporary_unlock:
+        temporary_unlock = temporary_unlock[:1].lower() + temporary_unlock[1:]
+        return f"Temporarily unlocked ({temporary_unlock})"
     if status.get("current_user"):
         if not current_user_is_monitored(status):
             return "Active (not monitored)"
@@ -507,6 +623,8 @@ def apply_desired_policy_to_pc_info(ip, pc_info):
     pc_info["usage_limit"] = policy.get("daily_limit_minutes")
     pc_info["lock_times"] = [window["start"] for window in policy.get("bedtime_windows", [])]
     pc_info["monitored_users"] = policy.get("monitored_users") or pc_info.get("monitored_users", [])
+    pc_info["monitored_user_candidates"] = clean_user_list(pc_info.get("monitored_users", []))
+    pc_info["account_usage_rows"] = []
     pc_info["time_remaining"] = None
     return pc_info
 
@@ -543,9 +661,18 @@ def apply_status_to_pc_info(pc_info, status, ip=None):
         pc_info.pop("current_user", None)
     if policy.get("monitored_users"):
         pc_info["monitored_users"] = policy.get("monitored_users")
+    pc_info["monitored_user_candidates"] = monitored_user_candidates_from_status(
+        status,
+        pc_info.get("monitored_users", []),
+    )
+    pc_info["account_usage_rows"] = account_usage_rows_from_status(
+        status,
+        pc_info.get("monitored_users", []),
+    )
     pc_info["usage_limit"] = policy.get("daily_limit_minutes")
     pc_info["lock_times"] = [window["start"] for window in policy.get("bedtime_windows", [])]
     pc_info["time_remaining"] = time_remaining_from_status(status)
+    pc_info["temporary_unlock"] = temporary_unlock_from_status(status)
     pc_info["today_usage"] = today_usage_from_status(status, pc_info.get("monitored_users"))
     if ip and str(ip) in PENDING_COMMANDS:
         apply_desired_policy_to_pc_info(ip, pc_info)
@@ -753,6 +880,27 @@ def action():
             {"command": "clear_lock_times"},
             current_status=query_status(ip),
         )
+    elif action_type == 'set_monitored_users':
+        success, response, _ = apply_policy_command(
+            ip,
+            {"command": "set_monitored_users", "monitored_users": clean_user_list(data.get("monitored_users", []))},
+            current_status=query_status(ip),
+        )
+    elif action_type == 'temporary_unlock':
+        body = {"command": "temporary_unlock"}
+        if data.get("minutes") is not None:
+            body["minutes"] = int(data["minutes"])
+        elif data.get("until") in {"bedtime", "end_of_day"}:
+            body["until"] = data["until"]
+        else:
+            body = None
+            success, response = False, "Temporary unlock requires a duration"
+        if body is not None:
+            success, response = send_signed_body(ip, body)
+            if success and ip in discovered_pcs:
+                discovered_pcs[ip]['locked'] = False
+    elif action_type == 'cancel_temporary_unlock':
+        success, response = send_signed_body(ip, {"command": "cancel_temporary_unlock"})
     elif action_type == 'clear_all':
         success, response, _ = apply_policy_command(
             ip,
@@ -1103,6 +1251,57 @@ CONTROL_TEMPLATE = '''
         .quick-limit:hover {
             background-color: #d0d0d0;
         }
+        .unlock-options {
+            display: none;
+            margin-top: 12px;
+        }
+        .unlock-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+            margin-top: 10px;
+        }
+        .unlock-choice {
+            padding: 10px;
+            background-color: #2196F3;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .unlock-choice:hover {
+            background-color: #1976D2;
+        }
+        .monitored-users-form {
+            margin-top: 10px;
+        }
+        .user-option {
+            display: block;
+            margin: 6px 0;
+            font-size: 14px;
+        }
+        .user-option input {
+            width: auto;
+            margin-right: 6px;
+        }
+        .usage-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 10px;
+            font-size: 14px;
+        }
+        .usage-table th,
+        .usage-table td {
+            border-bottom: 1px solid #eee;
+            padding: 8px 4px;
+            text-align: left;
+            vertical-align: top;
+        }
+        .usage-table th {
+            color: #555;
+            font-weight: bold;
+        }
         .status-message {
             padding: 15px;
             margin: 15px 0;
@@ -1143,8 +1342,6 @@ CONTROL_TEMPLATE = '''
             <p>👤 <strong>Monitored User Status:</strong> {{ pc_info.monitored_user_status }}</p>
             {% endif %}
 
-            <p>📈 <strong>Today Usage:</strong> {{ pc_info.get('today_usage', '0m') }}</p>
-
             <p>👥 <strong>Monitored Users:</strong>
             {% if pc_info.get('monitored_users') %}
                 {{ pc_info.monitored_users|join(', ') }}
@@ -1153,19 +1350,57 @@ CONTROL_TEMPLATE = '''
             {% endif %}
             </p>
 
+            <div id="monitored-users-form" class="monitored-users-form">
+                {% for user in pc_info.get('monitored_user_candidates', []) %}
+                <label class="user-option">
+                    <input type="checkbox" name="monitored-user" value="{{ user }}" {% if user in pc_info.get('monitored_users', []) %}checked{% endif %}>
+                    {{ user }}
+                </label>
+                {% endfor %}
+                <input type="text" id="extra-monitored-users" placeholder="Add users, comma separated">
+                <button class="btn btn-limit" onclick="saveMonitoredUsers()">Save Monitored Users</button>
+            </div>
+
             <!-- Daily Usage Limit -->
-            <p>⏱️ <strong>Daily Limit:</strong>
-            {% if pc_info.get('usage_limit') %}
-                {{ pc_info.usage_limit }} minutes ({{ (pc_info.usage_limit / 60)|round(1) }} hours)
+            <p>⏱️ <strong>Daily Limit Rule:</strong>
+            {% if pc_info.get('usage_limit') is not none %}
+                {{ pc_info.usage_limit }} minutes per monitored user ({{ (pc_info.usage_limit / 60)|round(1) }} hours)
                 <button onclick="clearLimit('usage')" style="margin-left: 10px; padding: 5px 10px; background-color: #f44336; color: white; border: none; border-radius: 3px; cursor: pointer; font-size: 12px;">❌ Clear</button>
             {% else %}
                 <span style="color: #999;">Not set</span>
             {% endif %}
             </p>
 
-            <!-- Time Remaining -->
-            {% if pc_info.get('time_remaining') and pc_info.get('time_remaining') != 'No limits set' %}
-            <p>⏳ <strong>Time Remaining:</strong> {{ pc_info.time_remaining }}</p>
+            {% if pc_info.get('account_usage_rows') %}
+            <div>
+                <strong>📈 Account Usage</strong>
+                <table class="usage-table">
+                    <thead>
+                        <tr>
+                            <th>User</th>
+                            <th>Status</th>
+                            <th>Today</th>
+                            <th>Remaining</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in pc_info.account_usage_rows %}
+                        <tr>
+                            <td>{{ row.username }}</td>
+                            <td>{{ row.status }}</td>
+                            <td>{{ row.today_usage }}</td>
+                            <td>{{ row.time_remaining }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% endif %}
+
+            {% if pc_info.get('temporary_unlock') %}
+            <p>🔓 <strong>Temporary Unlock:</strong> {{ pc_info.temporary_unlock }}
+                <button onclick="performAction('cancel_temporary_unlock')" style="margin-left: 10px; padding: 5px 10px; background-color: #f44336; color: white; border: none; border-radius: 3px; cursor: pointer; font-size: 12px;">Cancel Temporary Unlock</button>
+            </p>
             {% endif %}
 
             <!-- Scheduled Locks -->
@@ -1179,7 +1414,7 @@ CONTROL_TEMPLATE = '''
             </p>
 
             <!-- Clear All Button -->
-            {% if pc_info.get('usage_limit') or pc_info.get('lock_times') %}
+            {% if pc_info.get('usage_limit') is not none or pc_info.get('lock_times') %}
             <button onclick="clearLimit('all')" style="width: 100%; margin-top: 10px; padding: 10px; background-color: #ff5722; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 14px;">🗑️ Clear All Limits</button>
             {% endif %}
         </div>
@@ -1187,9 +1422,19 @@ CONTROL_TEMPLATE = '''
         {% if pc_info.locked %}
         <div class="status-message" style="display: block; background-color: #fff3cd; color: #856404;">
             🔒 This computer is currently LOCKED
-            <button class="btn btn-limit" style="margin-top: 12px;" onclick="performAction('clear_all')">
+            <button class="btn btn-limit" style="margin-top: 12px;" onclick="showUnlockOptions()">
                 Unlock Computer
             </button>
+            <div id="unlock-options" class="unlock-options">
+                <div class="unlock-grid">
+                    <button class="unlock-choice" onclick="temporaryUnlockMinutes(30)">30 min</button>
+                    <button class="unlock-choice" onclick="temporaryUnlockMinutes(60)">1 hour</button>
+                    <button class="unlock-choice" onclick="temporaryUnlockMinutes(120)">2 hours</button>
+                    <button class="unlock-choice" onclick="temporaryUnlockMinutes(180)">3 hours</button>
+                    <button class="unlock-choice" onclick="temporaryUnlockUntil('bedtime')">Until bedtime</button>
+                    <button class="unlock-choice" onclick="temporaryUnlockUntil('end_of_day')">All day</button>
+                </div>
+            </div>
         </div>
         {% endif %}
         
@@ -1263,12 +1508,47 @@ CONTROL_TEMPLATE = '''
             .then(data => {
                 showStatus(data.response, data.success);
                 // Reload page after 2 seconds to update lock status
-                if (data.success && (action === 'lock' || action === 'shutdown' || action === 'clear_all')) {
+                if (data.success && (action === 'lock' || action === 'shutdown' || action === 'clear_all' || action === 'temporary_unlock' || action === 'cancel_temporary_unlock')) {
                     setTimeout(() => {
                         location.reload();
                     }, 2000);
                 }
             });
+        }
+
+        function showUnlockOptions() {
+            const options = document.getElementById('unlock-options');
+            if (options) {
+                options.style.display = 'block';
+            }
+        }
+
+        function sendTemporaryUnlock(payload) {
+            fetch('/action', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(Object.assign({
+                    ip: '{{ ip }}',
+                    action: 'temporary_unlock'
+                }, payload))
+            })
+            .then(response => response.json())
+            .then(data => {
+                showStatus(data.response, data.success);
+                if (data.success) {
+                    setTimeout(() => {
+                        location.reload();
+                    }, 1000);
+                }
+            });
+        }
+
+        function temporaryUnlockMinutes(minutes) {
+            sendTemporaryUnlock({minutes: minutes});
+        }
+
+        function temporaryUnlockUntil(until) {
+            sendTemporaryUnlock({until: until});
         }
         
         function confirmAndPerform(action) {
@@ -1298,6 +1578,35 @@ CONTROL_TEMPLATE = '''
                 showStatus(data.response, data.success);
                 if (data.success) {
                     document.getElementById('message-text').value = '';
+                }
+            });
+        }
+
+        function saveMonitoredUsers() {
+            const selected = Array.from(document.querySelectorAll('input[name="monitored-user"]:checked'))
+                .map(input => input.value);
+            const extraInput = document.getElementById('extra-monitored-users');
+            const extraUsers = extraInput && extraInput.value
+                ? extraInput.value.split(',').map(user => user.trim()).filter(Boolean)
+                : [];
+            const users = Array.from(new Set(selected.concat(extraUsers)));
+
+            fetch('/action', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({
+                    ip: '{{ ip }}',
+                    action: 'set_monitored_users',
+                    monitored_users: users
+                })
+            })
+            .then(response => response.json())
+            .then(data => {
+                showStatus(data.response, data.success);
+                if (data.success) {
+                    setTimeout(() => {
+                        location.reload();
+                    }, 1000);
                 }
             });
         }

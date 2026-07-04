@@ -22,6 +22,25 @@ def test_policy_accepts_valid_daily_limit_and_bedtime():
     assert policy.to_dict()["policy_version"] == 3
 
 
+def test_policy_accepts_zero_daily_limit_as_immediate_lock():
+    policy = Policy(
+        device_id="kid-pc-1",
+        policy_version=1,
+        daily_limit_minutes=0,
+        bedtime_windows=[],
+        monitored_users=["kid"],
+        exempt_users=[],
+        warning_minutes=[15, 5, 1],
+        temporary_extensions={},
+        parent_panel_allowed_ips=[],
+        updated_at="2026-06-27T13:00:00+08:00",
+    )
+
+    policy.validate()
+
+    assert policy.to_dict()["daily_limit_minutes"] == 0
+
+
 def test_policy_rejects_overlap_between_monitored_and_exempt_users():
     policy = Policy(
         device_id="kid-pc-1",

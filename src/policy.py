@@ -49,8 +49,8 @@ class Policy:
             raise PolicyValidationError("device_id is required")
         if self.policy_version < 1:
             raise PolicyValidationError("policy_version must be positive")
-        if self.daily_limit_minutes is not None and self.daily_limit_minutes < 1:
-            raise PolicyValidationError("daily_limit_minutes must be positive")
+        if self.daily_limit_minutes is not None and self.daily_limit_minutes < 0:
+            raise PolicyValidationError("daily_limit_minutes must be non-negative")
         overlap = set(self.monitored_users) & set(self.exempt_users)
         if overlap:
             raise PolicyValidationError("The same user cannot be monitored and exempt")

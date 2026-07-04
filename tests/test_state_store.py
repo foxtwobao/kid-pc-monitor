@@ -16,6 +16,7 @@ def test_state_store_round_trips_json(tmp_path):
         last_policy_version=7,
         unsent_event_cursor=4,
         helper_last_seen_at=None,
+        temporary_unlock_until="2026-06-27T22:00:00+08:00",
     )
 
     store.save(state)
@@ -61,6 +62,7 @@ def test_state_rolls_usage_on_new_day():
         last_policy_version=2,
         unsent_event_cursor=1,
         helper_last_seen_at="2026-06-26T20:00:00+08:00",
+        temporary_unlock_until="2026-06-26T22:00:00+08:00",
     )
 
     rolled = state.for_today(today="2026-06-27")
@@ -69,6 +71,7 @@ def test_state_rolls_usage_on_new_day():
     assert rolled.usage_seconds_by_user == {}
     assert rolled.active_lock_reason is None
     assert rolled.last_policy_version == 2
+    assert rolled.temporary_unlock_until is None
 
 
 def test_atomic_write_json_preserves_existing_file_when_replace_fails(tmp_path, monkeypatch):

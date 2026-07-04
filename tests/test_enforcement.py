@@ -32,6 +32,18 @@ def make_state(seconds):
     )
 
 
+def make_state_with_unlock(seconds, unlock_until, active_lock_reason=None):
+    return AgentState(
+        current_date="2026-06-27",
+        usage_seconds_by_user={"kid": seconds},
+        active_lock_reason=active_lock_reason,
+        last_policy_version=1,
+        unsent_event_cursor=0,
+        helper_last_seen_at=None,
+        temporary_unlock_until=unlock_until,
+    )
+
+
 def test_locks_when_daily_limit_reached_offline():
     decision = evaluate_policy(
         policy=make_policy(limit=60),
@@ -63,6 +75,19 @@ def test_remaining_daily_limit_minutes_rounds_positive_time_up():
     ) == 1
 
 
+def test_zero_daily_limit_locks_monitored_user_immediately():
+    policy = make_policy(limit=0)
+    state = make_state(seconds=0)
+
+    assert remaining_daily_limit_minutes(policy, state, "kid") == 0
+    assert evaluate_policy(
+        policy=policy,
+        state=state,
+        username="kid",
+        now=datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+    ) == EnforcementDecision(should_lock=True, reason="daily_limit", warning_minutes=None)
+
+
 def test_locks_during_bedtime_window_that_crosses_midnight():
     decision = evaluate_policy(
         policy=make_policy(limit=999),
@@ -73,6 +98,54 @@ def test_locks_during_bedtime_window_that_crosses_midnight():
 
     assert decision.should_lock is True
     assert decision.reason == "bedtime"
+
+
+def test_temporary_unlock_suppresses_daily_limit_lock():
+    decision = evaluate_policy(
+        policy=make_policy(limit=60),
+        state=make_state_with_unlock(seconds=3600, unlock_until="2026-06-27T13:00:00+00:00"),
+        username="kid",
+        now=datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+    )
+
+    assert decision == EnforcementDecision(should_lock=False, reason=None, warning_minutes=None)
+
+
+def test_temporary_unlock_suppresses_bedtime_lock():
+    decision = evaluate_policy(
+        policy=make_policy(limit=999),
+        state=make_state_with_unlock(seconds=0, unlock_until="2026-06-27T23:00:00+00:00"),
+        username="kid",
+        now=datetime(2026, 6, 27, 22, 0, tzinfo=timezone.utc),
+    )
+
+    assert decision == EnforcementDecision(should_lock=False, reason=None, warning_minutes=None)
+
+
+def test_expired_temporary_unlock_allows_normal_locking():
+    decision = evaluate_policy(
+        policy=make_policy(limit=60),
+        state=make_state_with_unlock(seconds=3600, unlock_until="2026-06-27T11:59:00+00:00"),
+        username="kid",
+        now=datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+    )
+
+    assert decision == EnforcementDecision(should_lock=True, reason="daily_limit", warning_minutes=None)
+
+
+def test_manual_lock_overrides_active_temporary_unlock():
+    decision = evaluate_policy(
+        policy=make_policy(limit=999),
+        state=make_state_with_unlock(
+            seconds=0,
+            unlock_until="2026-06-27T13:00:00+00:00",
+            active_lock_reason="manual",
+        ),
+        username="kid",
+        now=datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+    )
+
+    assert decision == EnforcementDecision(should_lock=True, reason="manual", warning_minutes=None)
 
 
 def test_exempt_user_is_not_locked():
@@ -155,6 +228,23 @@ def test_service_core_can_apply_limit_command_without_network_dependency(tmp_pat
     assert response == {"accepted_policy_version": 1, "daily_limit_minutes": 30}
     assert core.load_policy().daily_limit_minutes == 30
     assert events == [("policy.accepted", {"version": 1})]
+
+
+def test_service_core_set_limit_accepts_zero_minutes(tmp_path):
+    policy_path = tmp_path / "policy.json"
+    state_path = tmp_path / "state.json"
+    core = KidServiceCore(
+        policy_path=policy_path,
+        state_path=state_path,
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+        helper_sender=lambda _message: None,
+    )
+
+    response = core.handle_set_limit({"minutes": 0})
+
+    assert response == {"accepted_policy_version": 1, "daily_limit_minutes": 0}
+    assert core.load_policy().daily_limit_minutes == 0
 
 
 def test_service_core_loads_utf8_bom_policy_file(tmp_path):
@@ -248,6 +338,111 @@ def test_service_core_manual_lock_disconnects_remote_sessions(tmp_path):
     assert sent_messages == [{"type": "lock", "reason": "manual", "users": ["kid"]}]
     assert locked_sessions == [["kid"]]
     assert events == [("lock.requested", {"reason": "manual"})]
+
+
+def test_service_core_temporary_unlock_minutes_clears_lock_without_changing_policy(tmp_path):
+    cleared = []
+    events = []
+    policy_path = tmp_path / "policy.json"
+    policy = make_policy(limit=60)
+    policy_path.write_text(__import__("json").dumps(policy.to_dict()), encoding="utf-8")
+    core = KidServiceCore(
+        policy_path=policy_path,
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+        helper_sender=lambda message: None,
+        helper_clearer=lambda: cleared.append(True),
+        event_logger=lambda event_type, data: events.append((event_type, data)),
+    )
+    core.state = make_state_with_unlock(
+        seconds=3600,
+        unlock_until=None,
+        active_lock_reason="daily_limit",
+    )
+
+    response = core.handle_temporary_unlock({"minutes": 30})
+
+    assert response == {"temporary_unlock_until": "2026-06-27T12:30:00+00:00"}
+    assert core.state.active_lock_reason is None
+    assert core.state.temporary_unlock_until == "2026-06-27T12:30:00+00:00"
+    assert cleared == [True]
+    assert core.load_policy() == policy
+    assert events == [("temporary_unlock.granted", {"until": "2026-06-27T12:30:00+00:00"})]
+
+
+def test_service_core_temporary_unlock_until_bedtime_uses_next_start_today(tmp_path):
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(__import__("json").dumps(make_policy(limit=60).to_dict()), encoding="utf-8")
+    core = KidServiceCore(
+        policy_path=policy_path,
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2026, 6, 27, 20, 0, tzinfo=timezone.utc),
+        helper_sender=lambda message: None,
+        helper_clearer=lambda: None,
+    )
+
+    response = core.handle_temporary_unlock({"until": "bedtime"})
+
+    assert response == {"temporary_unlock_until": "2026-06-27T21:00:00+00:00"}
+    assert core.state.temporary_unlock_until == "2026-06-27T21:00:00+00:00"
+
+
+def test_service_core_temporary_unlock_until_end_of_day_uses_local_day_end(tmp_path):
+    core = KidServiceCore(
+        policy_path=tmp_path / "policy.json",
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2026, 6, 27, 20, 0, tzinfo=timezone.utc),
+        helper_sender=lambda message: None,
+        helper_clearer=lambda: None,
+    )
+
+    response = core.handle_temporary_unlock({"until": "end_of_day"})
+
+    assert response == {"temporary_unlock_until": "2026-06-27T23:59:59+00:00"}
+    assert core.state.temporary_unlock_until == "2026-06-27T23:59:59+00:00"
+
+
+def test_service_core_manual_lock_clears_temporary_unlock(tmp_path):
+    core = KidServiceCore(
+        policy_path=tmp_path / "policy.json",
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+        helper_sender=lambda message: None,
+    )
+    core.state = make_state_with_unlock(seconds=0, unlock_until="2026-06-27T13:00:00+00:00")
+
+    core.handle_lock({"reason": "manual"})
+
+    assert core.state.active_lock_reason == "manual"
+    assert core.state.temporary_unlock_until is None
+
+
+def test_service_core_cancel_temporary_unlock_clears_deadline_without_changing_policy(tmp_path):
+    events = []
+    policy_path = tmp_path / "policy.json"
+    policy = make_policy(limit=60)
+    policy_path.write_text(__import__("json").dumps(policy.to_dict()), encoding="utf-8")
+    core = KidServiceCore(
+        policy_path=policy_path,
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+        helper_sender=lambda message: None,
+        event_logger=lambda event_type, data: events.append((event_type, data)),
+    )
+    core.state = make_state_with_unlock(seconds=3600, unlock_until="2026-06-27T13:00:00+00:00")
+
+    response = core.handle_cancel_temporary_unlock({})
+
+    assert response == {"temporary_unlock_cancelled": True}
+    assert core.state.temporary_unlock_until is None
+    assert core.state.active_lock_reason is None
+    assert core.load_policy() == policy
+    assert events == [("temporary_unlock.cancelled", {})]
 
 
 def test_service_core_manual_lock_targets_monitored_user_not_admin(tmp_path):

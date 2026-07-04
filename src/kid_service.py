@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, time as datetime_time
 import json
 import os
 from pathlib import Path
@@ -81,6 +81,11 @@ class KidServiceCore:
             return policy.monitored_users
         return [username] if username else []
 
+    def replace_state(self, **changes) -> None:
+        data = self.state.to_dict()
+        data.update(changes)
+        self.state = AgentState.from_dict(data)
+
     def tick(self) -> None:
         policy = self.load_policy()
         if policy is None:
@@ -99,17 +104,11 @@ class KidServiceCore:
         self.send_remaining_if_changed(policy, username)
         decision = evaluate_policy(policy, self.state, username, now)
         if decision.should_lock:
-            self.request_lock(decision.reason or "unknown", [username])
+            target_users = self.lock_targets(policy, username) if decision.reason == "manual" else [username]
+            self.request_lock(decision.reason or "unknown", target_users)
             if self.state.active_lock_reason != decision.reason:
                 self.event_logger("lock.requested", {"reason": decision.reason or "unknown"})
-            self.state = AgentState(
-                current_date=self.state.current_date,
-                usage_seconds_by_user=self.state.usage_seconds_by_user,
-                active_lock_reason=decision.reason,
-                last_policy_version=policy.policy_version,
-                unsent_event_cursor=self.state.unsent_event_cursor,
-                helper_last_seen_at=self.state.helper_last_seen_at,
-            )
+            self.replace_state(active_lock_reason=decision.reason, last_policy_version=policy.policy_version)
         elif decision.warning_minutes is not None and decision.warning_minutes not in self.sent_warnings:
             self.sent_warnings.add(decision.warning_minutes)
             self.helper_sender({
@@ -121,14 +120,7 @@ class KidServiceCore:
             self.request_lock("manual", self.lock_targets(policy, username))
         elif self.state.active_lock_reason is not None:
             self.helper_clearer()
-            self.state = AgentState(
-                current_date=self.state.current_date,
-                usage_seconds_by_user=self.state.usage_seconds_by_user,
-                active_lock_reason=None,
-                last_policy_version=policy.policy_version,
-                unsent_event_cursor=self.state.unsent_event_cursor,
-                helper_last_seen_at=self.state.helper_last_seen_at,
-            )
+            self.replace_state(active_lock_reason=None, last_policy_version=policy.policy_version)
         self.state_store.save(self.state)
 
     def send_remaining_if_changed(self, policy: Policy, username: str) -> None:
@@ -157,14 +149,7 @@ class KidServiceCore:
             return
         usage = dict(self.state.usage_seconds_by_user)
         usage[username] = usage.get(username, 0) + elapsed_seconds
-        self.state = AgentState(
-            current_date=self.state.current_date,
-            usage_seconds_by_user=usage,
-            active_lock_reason=self.state.active_lock_reason,
-            last_policy_version=self.state.last_policy_version,
-            unsent_event_cursor=self.state.unsent_event_cursor,
-            helper_last_seen_at=self.state.helper_last_seen_at,
-        )
+        self.replace_state(usage_seconds_by_user=usage)
 
     def request_lock(self, reason: str, users: list[str] | None = None) -> None:
         target_users = users or []
@@ -192,14 +177,7 @@ class KidServiceCore:
 
     def accept_policy(self, policy: Policy) -> dict:
         self.save_policy(policy)
-        self.state = AgentState(
-            current_date=self.state.current_date,
-            usage_seconds_by_user=self.state.usage_seconds_by_user,
-            active_lock_reason=self.state.active_lock_reason,
-            last_policy_version=policy.policy_version,
-            unsent_event_cursor=self.state.unsent_event_cursor,
-            helper_last_seen_at=self.state.helper_last_seen_at,
-        )
+        self.replace_state(last_policy_version=policy.policy_version)
         self.state_store.save(self.state)
         self.event_logger("policy.accepted", {"version": policy.policy_version})
         return {"accepted_policy_version": policy.policy_version}
@@ -232,28 +210,59 @@ class KidServiceCore:
         policy = self.next_policy(daily_limit_minutes=None, bedtime_windows=[])
         response = self.accept_policy(policy)
         self.helper_clearer()
-        self.state = AgentState(
-            current_date=self.state.current_date,
-            usage_seconds_by_user=self.state.usage_seconds_by_user,
-            active_lock_reason=None,
-            last_policy_version=self.state.last_policy_version,
-            unsent_event_cursor=self.state.unsent_event_cursor,
-            helper_last_seen_at=self.state.helper_last_seen_at,
-        )
+        self.replace_state(active_lock_reason=None, temporary_unlock_until=None)
         self.state_store.save(self.state)
         return response
+
+    def temporary_unlock_deadline(self, body: dict) -> datetime:
+        now = self.now_provider()
+        if "minutes" in body:
+            minutes = int(body["minutes"])
+            if minutes < 1:
+                raise ValueError("temporary unlock minutes must be positive")
+            return now + timedelta(minutes=minutes)
+        until = body.get("until")
+        if until == "bedtime":
+            return self.next_bedtime_deadline(now)
+        if until == "end_of_day":
+            return self.end_of_day(now)
+        raise ValueError("temporary unlock requires minutes or until")
+
+    def next_bedtime_deadline(self, now: datetime) -> datetime:
+        policy = self.load_policy()
+        if policy is None:
+            return self.end_of_day(now)
+        candidates = []
+        for window in policy.bedtime_windows:
+            hour, minute = map(int, window.start.split(":"))
+            deadline = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if deadline > now:
+                candidates.append(deadline)
+        return min(candidates) if candidates else self.end_of_day(now)
+
+    @staticmethod
+    def end_of_day(now: datetime) -> datetime:
+        return datetime.combine(now.date(), datetime_time(23, 59, 59), tzinfo=now.tzinfo)
+
+    def handle_temporary_unlock(self, body: dict) -> dict:
+        deadline = self.temporary_unlock_deadline(body)
+        deadline_value = deadline.isoformat()
+        self.helper_clearer()
+        self.replace_state(active_lock_reason=None, temporary_unlock_until=deadline_value)
+        self.state_store.save(self.state)
+        self.event_logger("temporary_unlock.granted", {"until": deadline_value})
+        return {"temporary_unlock_until": deadline_value}
+
+    def handle_cancel_temporary_unlock(self, _body: dict) -> dict:
+        self.replace_state(temporary_unlock_until=None)
+        self.state_store.save(self.state)
+        self.event_logger("temporary_unlock.cancelled", {})
+        return {"temporary_unlock_cancelled": True}
 
     def handle_lock(self, body: dict) -> dict:
         reason = body.get("reason", "manual")
         self.request_lock(reason, self.lock_targets(self.load_policy(), self.username_provider()))
-        self.state = AgentState(
-            current_date=self.state.current_date,
-            usage_seconds_by_user=self.state.usage_seconds_by_user,
-            active_lock_reason=reason,
-            last_policy_version=self.state.last_policy_version,
-            unsent_event_cursor=self.state.unsent_event_cursor,
-            helper_last_seen_at=self.state.helper_last_seen_at,
-        )
+        self.replace_state(active_lock_reason=reason, temporary_unlock_until=None)
         self.state_store.save(self.state)
         self.event_logger("lock.requested", {"reason": reason})
         return {"lock_requested": True, "reason": reason}
@@ -283,6 +292,8 @@ class KidServiceCore:
             "clear_usage_limit": self.handle_clear_usage_limit,
             "clear_lock_times": self.handle_clear_lock_times,
             "clear_all": self.handle_clear_all,
+            "temporary_unlock": self.handle_temporary_unlock,
+            "cancel_temporary_unlock": self.handle_cancel_temporary_unlock,
             "lock": self.handle_lock,
             "message": self.handle_message,
             "shutdown": self.handle_shutdown,

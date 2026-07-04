@@ -60,6 +60,18 @@ def _usage_seconds_for_user(state: AgentState, username: str) -> int:
     return 0
 
 
+def _has_active_temporary_unlock(state: AgentState, now: datetime) -> bool:
+    if not state.temporary_unlock_until:
+        return False
+    unlock_until = datetime.fromisoformat(state.temporary_unlock_until)
+    compare_now = now
+    if unlock_until.tzinfo is None and compare_now.tzinfo is not None:
+        compare_now = compare_now.replace(tzinfo=None)
+    elif unlock_until.tzinfo is not None and compare_now.tzinfo is None:
+        unlock_until = unlock_until.replace(tzinfo=None)
+    return compare_now < unlock_until
+
+
 def remaining_daily_limit_minutes(policy: Policy, state: AgentState, username: str) -> int | None:
     if policy.daily_limit_minutes is None or not _user_is_monitored(policy, username):
         return None
@@ -76,6 +88,12 @@ def evaluate_policy(
     username: str,
     now: datetime,
 ) -> EnforcementDecision:
+    if state.active_lock_reason == "manual":
+        return EnforcementDecision(True, "manual", None)
+
+    if _has_active_temporary_unlock(state, now):
+        return EnforcementDecision(False, None, None)
+
     if not _user_is_monitored(policy, username):
         return EnforcementDecision(False, None, None)
 
