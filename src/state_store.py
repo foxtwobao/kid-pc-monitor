@@ -15,6 +15,7 @@ class AgentState:
     last_policy_version: int
     unsent_event_cursor: int
     helper_last_seen_at: str | None
+    temporary_unlock_until: str | None = None
 
     @classmethod
     def default(cls) -> "AgentState":
@@ -25,6 +26,7 @@ class AgentState:
             last_policy_version=0,
             unsent_event_cursor=0,
             helper_last_seen_at=None,
+            temporary_unlock_until=None,
         )
 
     @classmethod
@@ -36,6 +38,7 @@ class AgentState:
             last_policy_version=int(data.get("last_policy_version", 0)),
             unsent_event_cursor=int(data.get("unsent_event_cursor", 0)),
             helper_last_seen_at=data.get("helper_last_seen_at"),
+            temporary_unlock_until=data.get("temporary_unlock_until"),
         )
 
     def to_dict(self) -> dict:
@@ -52,6 +55,7 @@ class AgentState:
             last_policy_version=self.last_policy_version,
             unsent_event_cursor=self.unsent_event_cursor,
             helper_last_seen_at=None,
+            temporary_unlock_until=None,
         )
 
 

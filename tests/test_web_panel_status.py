@@ -20,7 +20,9 @@ from src.web_panel import (
     sync_pending_devices_once,
     update_desired_policy,
     sync_pending_command,
+    account_usage_rows_from_status,
     client_status_from_status,
+    temporary_unlock_from_status,
     today_usage_from_status,
     time_remaining_from_status,
     app,
@@ -37,6 +39,16 @@ def test_time_remaining_from_status_uses_daily_limit_and_usage():
     assert time_remaining_from_status(status) == "30 minutes"
 
 
+def test_time_remaining_from_status_rounds_positive_partial_minutes_up():
+    status = {
+        "policy": {"daily_limit_minutes": 4, "bedtime_windows": []},
+        "state": {"usage_seconds_by_user": {"kid": 4}},
+        "current_user": "kid",
+    }
+
+    assert time_remaining_from_status(status) == "4 minutes"
+
+
 def test_time_remaining_from_status_uses_monitored_user_not_active_admin():
     status = {
         "policy": {"daily_limit_minutes": 120, "bedtime_windows": [], "monitored_users": ["Phil"]},
@@ -49,11 +61,33 @@ def test_time_remaining_from_status_uses_monitored_user_not_active_admin():
         "current_user": "DESKTOP\\foxandcat",
     }
 
-    assert time_remaining_from_status(status) == "23 minutes"
+    assert time_remaining_from_status(status) == "24 minutes"
 
 
 def test_time_remaining_from_status_handles_missing_limit():
     assert time_remaining_from_status({"policy": None, "state": {}}) == "No limits set"
+
+
+def test_time_remaining_from_status_treats_zero_limit_as_zero_remaining():
+    status = {
+        "policy": {"daily_limit_minutes": 0, "bedtime_windows": []},
+        "state": {"usage_seconds_by_user": {"kid": 0}},
+        "current_user": "kid",
+    }
+
+    assert time_remaining_from_status(status) == "0 minutes"
+
+
+def test_temporary_unlock_from_status_formats_active_deadline():
+    status = {
+        "state": {"temporary_unlock_until": "2026-07-04T21:00:00+08:00"},
+    }
+
+    assert temporary_unlock_from_status(status) == "Until 21:00 today"
+
+
+def test_temporary_unlock_from_status_handles_missing_deadline():
+    assert temporary_unlock_from_status({"state": {}}) is None
 
 
 def test_panel_port_defaults_and_reads_environment(monkeypatch):
@@ -93,11 +127,99 @@ def test_today_usage_from_status_matches_monitored_domain_user():
     assert today_usage_from_status(status) == "1h 5m"
 
 
+def test_account_usage_rows_separate_monitored_and_active_unmonitored_users():
+    status = {
+        "policy": {"daily_limit_minutes": 120, "bedtime_windows": [], "monitored_users": ["Phil"]},
+        "state": {
+            "usage_seconds_by_user": {
+                "DESKTOP\\Phil": 65 * 60,
+                "DESKTOP\\foxandcat": 10 * 60,
+            }
+        },
+        "current_user": "DESKTOP\\foxandcat",
+    }
+
+    rows = account_usage_rows_from_status(status)
+
+    assert rows == [
+        {
+            "username": "Phil",
+            "status": "Monitored",
+            "today_usage": "1h 5m",
+            "time_remaining": "55 minutes",
+        },
+        {
+            "username": "DESKTOP\\foxandcat",
+            "status": "Active (not monitored)",
+            "today_usage": "10m",
+            "time_remaining": "-",
+        },
+    ]
+
+
+def test_account_usage_remaining_rounds_positive_partial_minutes_up():
+    status = {
+        "policy": {"daily_limit_minutes": 4, "bedtime_windows": [], "monitored_users": ["Phil", "test"]},
+        "state": {
+            "usage_seconds_by_user": {
+                "DESKTOP\\Phil": 4,
+                "DESKTOP\\test": 3 * 60 + 2,
+            },
+        },
+        "current_user": "DESKTOP\\test",
+    }
+
+    rows = account_usage_rows_from_status(status)
+
+    assert rows == [
+        {
+            "username": "Phil",
+            "status": "Monitored",
+            "today_usage": "0m",
+            "time_remaining": "4 minutes",
+        },
+        {
+            "username": "test",
+            "status": "Active, monitored",
+            "today_usage": "3m",
+            "time_remaining": "1 minute",
+        },
+    ]
+
+
+def test_account_usage_treats_zero_limit_as_zero_remaining():
+    status = {
+        "policy": {"daily_limit_minutes": 0, "bedtime_windows": [], "monitored_users": ["kid"]},
+        "state": {"usage_seconds_by_user": {"kid": 0}},
+        "current_user": "kid",
+    }
+
+    assert account_usage_rows_from_status(status) == [
+        {
+            "username": "kid",
+            "status": "Active, monitored",
+            "today_usage": "0m",
+            "time_remaining": "0 minutes",
+        }
+    ]
+
+
 def test_client_status_from_status_distinguishes_active_locked_and_offline():
     assert client_status_from_status(None) == "Offline"
     assert client_status_from_status({"current_user": "DESKTOP\\kid", "state": {}}) == "Active"
     assert client_status_from_status({"current_user": "", "state": {}}) == "Locked/Disconnected"
     assert client_status_from_status({"state": {"active_lock_reason": "manual"}}) == "Locked (manual)"
+    assert client_status_from_status({
+        "current_user": "DESKTOP\\kid",
+        "state": {"temporary_unlock_until": "2026-07-04T21:00:00+08:00"},
+    }) == "Temporarily unlocked (until 21:00 today)"
+    assert client_status_from_status({
+        "current_user": "DESKTOP\\kid",
+        "state": {
+            "active_lock_reason": "manual",
+            "temporary_unlock_until": "2026-07-04T21:00:00+08:00",
+        },
+    }) == "Locked (manual)"
 
 
 def test_client_status_marks_active_unmonitored_user():
@@ -125,6 +247,24 @@ def test_apply_status_sets_current_user_monitoring_flag():
     assert pc_info["client_status"] == "Active (not monitored)"
     assert pc_info["current_user_is_monitored"] is False
     assert pc_info["monitored_user_status"] == "No monitored user active"
+
+
+def test_apply_status_sets_temporary_unlock_display():
+    from src.web_panel import apply_status_to_pc_info
+
+    pc_info = {}
+    status = {
+        "policy": {"monitored_users": ["Phil"], "daily_limit_minutes": 1, "bedtime_windows": []},
+        "state": {
+            "usage_seconds_by_user": {"DESKTOP\\Phil": 60},
+            "temporary_unlock_until": "2026-07-04T21:00:00+08:00",
+        },
+        "current_user": "DESKTOP\\foxandcat",
+    }
+
+    apply_status_to_pc_info(pc_info, status)
+
+    assert pc_info["temporary_unlock"] == "Until 21:00 today"
 
 
 def test_policy_commands_are_pending_sync_candidates():
@@ -211,6 +351,27 @@ def test_update_desired_policy_builds_full_policy_for_offline_limit(tmp_path, mo
     assert load_desired_policies(desired_file)["192.168.10.251"]["daily_limit_minutes"] == 90
 
 
+def test_update_desired_policy_accepts_zero_limit(tmp_path, monkeypatch):
+    desired_file = tmp_path / "desired.json"
+    profile_file = tmp_path / "profiles.json"
+    profile_file.write_text(
+        '{"192.168.10.251": {"hostname": "kid-laptop", "monitored_users": ["Phil"]}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KID_PC_DEVICE_PROFILES_FILE", str(profile_file))
+    DESIRED_POLICIES.clear()
+
+    policy = update_desired_policy(
+        "192.168.10.251",
+        {"command": "set_limit", "minutes": 0},
+        desired_file=desired_file,
+        now_provider=lambda: "2026-06-28T10:00:00+08:00",
+    )
+
+    assert policy["daily_limit_minutes"] == 0
+    assert load_desired_policies(desired_file)["192.168.10.251"]["daily_limit_minutes"] == 0
+
+
 def test_update_desired_policy_keeps_limit_when_adding_bedtime(tmp_path):
     desired_file = tmp_path / "desired.json"
     DESIRED_POLICIES.clear()
@@ -242,6 +403,40 @@ def test_update_desired_policy_keeps_limit_when_adding_bedtime(tmp_path):
     assert policy["policy_version"] == 4
     assert policy["daily_limit_minutes"] == 90
     assert policy["bedtime_windows"] == [{"start": "21:30", "end": "23:59"}]
+
+
+def test_update_desired_policy_sets_monitored_users_without_clearing_limits(tmp_path):
+    desired_file = tmp_path / "desired.json"
+    DESIRED_POLICIES.clear()
+    save_desired_policies(
+        {
+            "192.168.10.251": {
+                "device_id": "192.168.10.251",
+                "policy_version": 3,
+                "daily_limit_minutes": 90,
+                "bedtime_windows": [{"start": "21:30", "end": "23:59"}],
+                "monitored_users": ["Phil"],
+                "exempt_users": [],
+                "warning_minutes": [10],
+                "temporary_extensions": {},
+                "parent_panel_allowed_ips": [],
+                "updated_at": "2026-06-28T09:00:00+08:00",
+            }
+        },
+        desired_file,
+    )
+
+    policy = update_desired_policy(
+        "192.168.10.251",
+        {"command": "set_monitored_users", "monitored_users": ["Phil", "foxandcat", "Phil", ""]},
+        desired_file=desired_file,
+        now_provider=lambda: "2026-06-28T10:00:00+08:00",
+    )
+
+    assert policy["policy_version"] == 4
+    assert policy["daily_limit_minutes"] == 90
+    assert policy["bedtime_windows"] == [{"start": "21:30", "end": "23:59"}]
+    assert policy["monitored_users"] == ["Phil", "foxandcat"]
 
 
 def test_sync_pending_command_sends_full_apply_policy(tmp_path):
@@ -302,6 +497,50 @@ def test_offline_set_limit_action_saves_policy_and_returns_pending(tmp_path, mon
     assert desired["daily_limit_minutes"] == 45
     pending = load_pending_commands(pending_file)["192.168.10.251"]["body"]
     assert pending == {"command": "apply_policy", "policy": desired}
+
+
+def test_set_limit_action_accepts_zero_minutes(tmp_path, monkeypatch):
+    calls = []
+    desired_file = tmp_path / "desired.json"
+    pending_file = tmp_path / "pending.json"
+    monkeypatch.setenv("KID_PC_DESIRED_POLICIES_FILE", str(desired_file))
+    monkeypatch.setenv("KID_PC_PENDING_COMMANDS_FILE", str(pending_file))
+    DESIRED_POLICIES.clear()
+    PENDING_COMMANDS.clear()
+    monkeypatch.setattr(
+        "src.web_panel.query_status",
+        lambda _ip: {
+            "policy": {
+                "device_id": "192.168.10.251",
+                "policy_version": 3,
+                "daily_limit_minutes": 90,
+                "bedtime_windows": [],
+                "monitored_users": ["Phil"],
+                "exempt_users": [],
+                "warning_minutes": [10],
+                "temporary_extensions": {},
+                "parent_panel_allowed_ips": [],
+                "updated_at": "2026-06-28T09:00:00+08:00",
+            },
+            "state": {},
+            "current_user": "DESKTOP\\Phil",
+        },
+    )
+    monkeypatch.setattr(
+        "src.web_panel.send_signed_body",
+        lambda ip, body: calls.append((ip, body)) or (True, '{"success": true}'),
+    )
+
+    response = app.test_client().post(
+        "/action",
+        json={"ip": "192.168.10.251", "action": "set_limit", "minutes": 0},
+    )
+
+    body = response.get_json()
+    assert body["success"] is True
+    assert calls[0][1]["command"] == "apply_policy"
+    assert calls[0][1]["policy"]["daily_limit_minutes"] == 0
+    assert load_desired_policies(desired_file)["192.168.10.251"]["daily_limit_minutes"] == 0
 
 
 def test_offline_control_page_shows_desired_policy(tmp_path, monkeypatch):
@@ -431,8 +670,141 @@ def test_control_page_shows_monitored_users(monkeypatch):
     assert b"Phil" in response.data
     assert b"Client Status:" in response.data
     assert b"Active" in response.data
-    assert b"Today Usage:" in response.data
+    assert b"Account Usage" in response.data
     assert b"30m" in response.data
+    assert b"90 minutes" in response.data
+    assert b"per monitored user" in response.data
+    assert b"Time Remaining:" not in response.data
+
+
+def test_control_page_shows_account_usage_by_user(monkeypatch):
+    discovered_pcs.clear()
+    discovered_pcs["192.168.10.251"] = {
+        "hostname": "kid-laptop",
+        "locked": False,
+        "monitored_users": ["Phil"],
+    }
+    monkeypatch.setattr(
+        "src.web_panel.query_status",
+        lambda _ip: {
+            "policy": {"monitored_users": ["Phil"], "daily_limit_minutes": 120, "bedtime_windows": []},
+            "state": {
+                "usage_seconds_by_user": {
+                    "DESKTOP\\Phil": 65 * 60,
+                    "DESKTOP\\foxandcat": 10 * 60,
+                }
+            },
+            "current_user": "DESKTOP\\foxandcat",
+        },
+    )
+    monkeypatch.setattr("src.web_panel.sync_pending_command", lambda _ip: False)
+
+    response = app.test_client().get("/control/192.168.10.251")
+
+    assert response.status_code == 200
+    assert b"Account Usage" in response.data
+    assert b"Phil" in response.data
+    assert b"1h 5m" in response.data
+    assert b"55 minutes" in response.data
+    assert b"DESKTOP\\foxandcat" in response.data
+    assert b"Active (not monitored)" in response.data
+
+
+def test_control_page_shows_zero_limit_as_configured(monkeypatch):
+    discovered_pcs.clear()
+    discovered_pcs["192.168.10.251"] = {"hostname": "kid-laptop", "locked": False}
+    monkeypatch.setattr(
+        "src.web_panel.query_status",
+        lambda _ip: {
+            "policy": {"monitored_users": ["Phil"], "daily_limit_minutes": 0, "bedtime_windows": []},
+            "state": {"usage_seconds_by_user": {"DESKTOP\\Phil": 0}},
+            "current_user": "DESKTOP\\Phil",
+        },
+    )
+    monkeypatch.setattr("src.web_panel.sync_pending_command", lambda _ip: False)
+
+    response = app.test_client().get("/control/192.168.10.251")
+
+    assert response.status_code == 200
+    assert b"0 minutes per monitored user" in response.data
+    assert b"0 minutes" in response.data
+    assert b"Clear All Limits" in response.data
+
+
+def test_control_page_shows_monitored_user_checkboxes(monkeypatch):
+    discovered_pcs.clear()
+    discovered_pcs["192.168.10.251"] = {
+        "hostname": "kid-laptop",
+        "locked": False,
+        "monitored_users": ["Phil"],
+    }
+    monkeypatch.setattr(
+        "src.web_panel.query_status",
+        lambda _ip: {
+            "policy": {"monitored_users": ["Phil"], "daily_limit_minutes": 120, "bedtime_windows": []},
+            "state": {"usage_seconds_by_user": {"DESKTOP\\Phil": 30 * 60, "DESKTOP\\foxandcat": 10 * 60}},
+            "current_user": "DESKTOP\\foxandcat",
+        },
+    )
+    monkeypatch.setattr("src.web_panel.sync_pending_command", lambda _ip: False)
+
+    response = app.test_client().get("/control/192.168.10.251")
+
+    assert response.status_code == 200
+    assert b"monitored-users-form" in response.data
+    assert b'value="Phil" checked' in response.data
+    assert b'value="DESKTOP\\foxandcat"' in response.data
+    assert b"saveMonitoredUsers()" in response.data
+
+
+def test_set_monitored_users_action_sends_full_policy(tmp_path, monkeypatch):
+    calls = []
+    desired_file = tmp_path / "desired.json"
+    pending_file = tmp_path / "pending.json"
+    monkeypatch.setenv("KID_PC_DESIRED_POLICIES_FILE", str(desired_file))
+    monkeypatch.setenv("KID_PC_PENDING_COMMANDS_FILE", str(pending_file))
+    DESIRED_POLICIES.clear()
+    PENDING_COMMANDS.clear()
+    monkeypatch.setattr(
+        "src.web_panel.query_status",
+        lambda _ip: {
+            "policy": {
+                "device_id": "192.168.10.251",
+                "policy_version": 3,
+                "daily_limit_minutes": 90,
+                "bedtime_windows": [{"start": "21:30", "end": "23:59"}],
+                "monitored_users": ["Phil"],
+                "exempt_users": [],
+                "warning_minutes": [10],
+                "temporary_extensions": {},
+                "parent_panel_allowed_ips": [],
+                "updated_at": "2026-06-28T09:00:00+08:00",
+            },
+            "state": {},
+            "current_user": "DESKTOP\\foxandcat",
+        },
+    )
+    monkeypatch.setattr(
+        "src.web_panel.send_signed_body",
+        lambda ip, body: calls.append((ip, body)) or (True, '{"success": true}'),
+    )
+
+    response = app.test_client().post(
+        "/action",
+        json={
+            "ip": "192.168.10.251",
+            "action": "set_monitored_users",
+            "monitored_users": ["Phil", "DESKTOP\\foxandcat"],
+        },
+    )
+
+    body = response.get_json()
+    assert body["success"] is True
+    assert calls[0][0] == "192.168.10.251"
+    assert calls[0][1]["command"] == "apply_policy"
+    assert calls[0][1]["policy"]["daily_limit_minutes"] == 90
+    assert calls[0][1]["policy"]["bedtime_windows"] == [{"start": "21:30", "end": "23:59"}]
+    assert calls[0][1]["policy"]["monitored_users"] == ["Phil", "DESKTOP\\foxandcat"]
 
 
 def test_ensure_paired_devices_visible_keeps_existing_runtime_status(tmp_path, monkeypatch):
@@ -499,7 +871,111 @@ def test_locked_control_page_shows_unlock_action(monkeypatch):
 
     assert response.status_code == 200
     assert b"Unlock Computer" in response.data
-    assert b"performAction('clear_all')" in response.data
+    assert b"unlock-options" in response.data
+    assert b"Until bedtime" in response.data
+    assert b"All day" in response.data
+    assert b"performAction('clear_all')" not in response.data
+
+
+def test_control_page_shows_temporary_unlock_deadline(monkeypatch):
+    discovered_pcs.clear()
+    discovered_pcs["192.168.31.44"] = {"hostname": "kid-laptop", "locked": False}
+    monkeypatch.setattr(
+        "src.web_panel.query_status",
+        lambda _ip: {
+            "policy": {"monitored_users": ["Phil"], "daily_limit_minutes": 1, "bedtime_windows": []},
+            "state": {
+                "temporary_unlock_until": "2026-07-04T21:00:00+08:00",
+                "usage_seconds_by_user": {"DESKTOP\\Phil": 60},
+            },
+            "current_user": "DESKTOP\\foxandcat",
+        },
+    )
+    monkeypatch.setattr("src.web_panel.sync_pending_command", lambda _ip: False)
+
+    response = app.test_client().get("/control/192.168.31.44")
+
+    assert response.status_code == 200
+    assert b"Client Status:</strong> Temporarily unlocked (until 21:00 today)" in response.data
+    assert b"Temporary Unlock" in response.data
+    assert b"Until 21:00 today" in response.data
+    assert b"Cancel Temporary Unlock" in response.data
+
+
+def test_temporary_unlock_action_sends_minutes_without_pending(monkeypatch):
+    calls = []
+    PENDING_COMMANDS.clear()
+    monkeypatch.setattr(
+        "src.web_panel.send_signed_body",
+        lambda ip, body: calls.append((ip, body)) or (True, '{"success": true}'),
+    )
+
+    response = app.test_client().post(
+        "/action",
+        json={"ip": "192.168.10.251", "action": "temporary_unlock", "minutes": 30},
+    )
+
+    body = response.get_json()
+    assert body["success"] is True
+    assert body["pending"] is False
+    assert calls == [("192.168.10.251", {"command": "temporary_unlock", "minutes": 30})]
+    assert PENDING_COMMANDS == {}
+
+
+def test_temporary_unlock_action_sends_until_bedtime(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "src.web_panel.send_signed_body",
+        lambda ip, body: calls.append((ip, body)) or (True, '{"success": true}'),
+    )
+
+    response = app.test_client().post(
+        "/action",
+        json={"ip": "192.168.10.251", "action": "temporary_unlock", "until": "bedtime"},
+    )
+
+    body = response.get_json()
+    assert body["success"] is True
+    assert calls == [("192.168.10.251", {"command": "temporary_unlock", "until": "bedtime"})]
+
+
+def test_cancel_temporary_unlock_action_sends_cancel_without_pending(monkeypatch):
+    calls = []
+    PENDING_COMMANDS.clear()
+    monkeypatch.setattr(
+        "src.web_panel.send_signed_body",
+        lambda ip, body: calls.append((ip, body)) or (True, '{"success": true}'),
+    )
+
+    response = app.test_client().post(
+        "/action",
+        json={"ip": "192.168.10.251", "action": "cancel_temporary_unlock"},
+    )
+
+    body = response.get_json()
+    assert body["success"] is True
+    assert body["pending"] is False
+    assert calls == [("192.168.10.251", {"command": "cancel_temporary_unlock"})]
+    assert PENDING_COMMANDS == {}
+
+
+def test_offline_temporary_unlock_is_not_saved_as_pending(tmp_path, monkeypatch):
+    pending_file = tmp_path / "pending.json"
+    monkeypatch.setenv("KID_PC_PENDING_COMMANDS_FILE", str(pending_file))
+    monkeypatch.setattr("src.web_panel.send_signed_body", lambda _ip, _body: (False, "offline"))
+    PENDING_COMMANDS.clear()
+
+    response = app.test_client().post(
+        "/action",
+        json={"ip": "192.168.10.251", "action": "temporary_unlock", "minutes": 30},
+    )
+
+    body = response.get_json()
+    assert body["success"] is False
+    assert body["pending"] is False
+    assert body["response"] == "offline"
+    assert PENDING_COMMANDS == {}
+    assert load_pending_commands(pending_file) == {}
 
 
 def test_save_device_secret_rejects_non_hex_secret(tmp_path):
