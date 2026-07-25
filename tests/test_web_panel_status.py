@@ -634,7 +634,8 @@ def test_pair_endpoint_persists_child_secret(tmp_path, monkeypatch):
             "ip": "192.168.10.251",
             "hostname": "kid-laptop",
             "secret": "a" * 64,
-            "monitored_users": ["kid"],
+            "monitored_users": [],
+            "available_users": ["kid", "guest", "kid"],
         },
     )
 
@@ -644,7 +645,30 @@ def test_pair_endpoint_persists_child_secret(tmp_path, monkeypatch):
     assert '"192.168.10.251"' in secret_file.read_text(encoding="utf-8")
     profiles = load_device_profiles(profile_file)
     assert profiles["192.168.10.251"]["hostname"] == "kid-laptop"
-    assert profiles["192.168.10.251"]["monitored_users"] == ["kid"]
+    assert profiles["192.168.10.251"]["monitored_users"] == []
+    assert profiles["192.168.10.251"]["available_users"] == ["kid", "guest"]
+
+
+def test_control_page_shows_reported_users_before_monitoring_is_configured(tmp_path, monkeypatch):
+    secret_file = tmp_path / "device_secrets.json"
+    profile_file = tmp_path / "device_profiles.json"
+    secret_file.write_text('{"device-123": "' + "a" * 64 + '"}', encoding="utf-8")
+    profile_file.write_text(
+        '{"device-123": {"hostname": "kid-laptop", "monitored_users": [], "available_users": ["kid", "teen"]}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KID_PC_DEVICE_SECRETS_FILE", str(secret_file))
+    monkeypatch.setenv("KID_PC_DEVICE_PROFILES_FILE", str(profile_file))
+    monkeypatch.setattr("src.web_panel.query_status", lambda _device_id: None)
+    discovered_pcs.clear()
+    ensure_paired_devices_visible()
+
+    response = app.test_client().get("/control/device-123")
+
+    assert response.status_code == 200
+    assert b'value="kid"' in response.data
+    assert b'value="teen"' in response.data
+    assert b'Waiting for the client to report local users.' not in response.data
 
 
 def test_index_shows_paired_device_from_disk(tmp_path, monkeypatch):

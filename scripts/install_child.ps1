@@ -141,49 +141,11 @@ function Get-KidPCMonitorSelectableUsers {
     }
 }
 
-function Get-KidPCMonitorChildUser {
-    param([string]$RequestedChildUser)
-
-    if ($RequestedChildUser) {
-        return Get-KidPCMonitorShortUserName $RequestedChildUser
-    }
-
-    $users = @(Get-KidPCMonitorSelectableUsers)
-    if ($users.Count -eq 0) {
-        $fallback = Get-KidPCMonitorShortUserName ([Security.Principal.WindowsIdentity]::GetCurrent().Name)
-        Write-Host "Could not list local users. Falling back to current user: $fallback"
-        return $fallback
-    }
-
-    Write-Host ""
-    Write-Host "Select the Windows user to monitor:"
-    for ($index = 0; $index -lt $users.Count; $index++) {
-        $user = $users[$index]
-        $suffix = ""
-        if ($user.IsAdmin) {
-            $suffix = " (admin)"
-        }
-        Write-Host ("  [{0}] {1}{2}" -f ($index + 1), $user.Name, $suffix)
-    }
-
-    while ($true) {
-        $choice = Read-Host "Enter user number"
-        $number = 0
-        if ([int]::TryParse($choice, [ref]$number) -and $number -ge 1 -and $number -le $users.Count) {
-            return $users[$number - 1].Name
-        }
-        Write-Host "Invalid selection. Enter a number from 1 to $($users.Count)."
-    }
-}
-
 function Set-KidPCMonitorInitialPolicy {
-    param([string]$ChildUser)
-
-    if (-not $ChildUser) {
-        return
-    }
+    param([array]$Users)
 
     $policyPath = "C:\ProgramData\KidPCMonitor\policy.json"
+    $adminUsers = @($Users | Where-Object { $_.IsAdmin } | ForEach-Object { $_.Name })
     if (Test-Path $policyPath) {
         $policy = Get-Content -Raw -Path $policyPath | ConvertFrom-Json
         if (-not ($policy.PSObject.Properties.Name -contains "policy_version")) {
@@ -192,18 +154,25 @@ function Set-KidPCMonitorInitialPolicy {
         if (-not ($policy.PSObject.Properties.Name -contains "updated_at")) {
             $policy | Add-Member -NotePropertyName "updated_at" -NotePropertyValue ""
         }
-        if ($policy.PSObject.Properties.Name -contains "monitored_users") {
-            $policy.PSObject.Properties.Remove("monitored_users")
+        if (-not ($policy.PSObject.Properties.Name -contains "monitored_users")) {
+            $policy | Add-Member -NotePropertyName "monitored_users" -NotePropertyValue @()
         }
-        $policy | Add-Member -NotePropertyName "monitored_users" -NotePropertyValue @($ChildUser)
-        if ($policy.PSObject.Properties.Name -contains "monitor_all_users") {
-            $policy.PSObject.Properties.Remove("monitor_all_users")
+        if (-not ($policy.PSObject.Properties.Name -contains "monitor_all_users")) {
+            $policy | Add-Member -NotePropertyName "monitor_all_users" -NotePropertyValue $false
         }
-        $policy | Add-Member -NotePropertyName "monitor_all_users" -NotePropertyValue $false
-        if ($policy.PSObject.Properties.Name -contains "warning_minutes") {
-            $policy.PSObject.Properties.Remove("warning_minutes")
+        if (-not ($policy.PSObject.Properties.Name -contains "warning_minutes")) {
+            $policy | Add-Member -NotePropertyName "warning_minutes" -NotePropertyValue @(10)
         }
-        $policy | Add-Member -NotePropertyName "warning_minutes" -NotePropertyValue @(10)
+        $existingExemptUsers = @()
+        if ($policy.PSObject.Properties.Name -contains "exempt_users") {
+            $existingExemptUsers = @($policy.exempt_users)
+            $policy.PSObject.Properties.Remove("exempt_users")
+        }
+        $policy | Add-Member -NotePropertyName "exempt_users" -NotePropertyValue @(
+            $existingExemptUsers + $adminUsers |
+                Where-Object { $_ } |
+                Select-Object -Unique
+        )
         $policy.policy_version = [int]$policy.policy_version + 1
         $policy.updated_at = [DateTimeOffset]::Now.ToString("o")
     } else {
@@ -212,9 +181,9 @@ function Set-KidPCMonitorInitialPolicy {
             policy_version = 1
             daily_limit_minutes = $null
             bedtime_windows = @()
-            monitored_users = @($ChildUser)
+            monitored_users = @()
             monitor_all_users = $false
-            exempt_users = @()
+            exempt_users = @($adminUsers)
             warning_minutes = @(10)
             temporary_extensions = @{}
             parent_panel_allowed_ips = @()
@@ -249,8 +218,6 @@ function Install-KidPCMonitorChild {
 
         [Parameter(Mandatory = $true)]
         [string]$PairingToken,
-
-        [string]$ChildUser = "",
 
         [string]$RepoZipUrl = "https://github.com/foxtwobao/kid-pc-monitor/archive/refs/heads/main.zip"
     )
@@ -293,13 +260,9 @@ function Install-KidPCMonitorChild {
     }
     Test-KidPCMonitorChildConnectivity
 
-    $selectedChildUser = Get-KidPCMonitorChildUser -RequestedChildUser $ChildUser
-    if ($selectedChildUser) {
-        Write-Host "Monitoring Windows user: $selectedChildUser"
-        Set-KidPCMonitorInitialPolicy -ChildUser $selectedChildUser
-    } else {
-        Write-Host "No child user selected; no user will be monitored until configured."
-    }
+    $localUsers = @(Get-KidPCMonitorSelectableUsers)
+    $availableUsers = @($localUsers | Where-Object { -not $_.IsAdmin } | ForEach-Object { $_.Name })
+    Set-KidPCMonitorInitialPolicy -Users $localUsers
 
     $secretPath = "C:\ProgramData\KidPCMonitor\agent.secret"
     $deviceIdPath = "C:\ProgramData\KidPCMonitor\device.id"
@@ -319,9 +282,8 @@ function Install-KidPCMonitorChild {
         hostname = $env:COMPUTERNAME
         secret = $secret
         monitored_users = @()
-    }
-    if ($selectedChildUser) {
-        $body.monitored_users = @($selectedChildUser)
+        available_users = @($availableUsers)
+        platform = "windows"
     }
     if ($childIp) {
         $body.ip = $childIp
@@ -338,7 +300,5 @@ function Install-KidPCMonitorChild {
     Write-Host "Kid PC Monitor child service installed and paired."
     Write-Host "Service: KidPCMonitorService"
     Write-Host "Parent:  $ParentUrl"
-    if ($selectedChildUser) {
-        Write-Host "User:    $selectedChildUser"
-    }
+    Write-Host "Monitoring users can now be configured from the parent panel."
 }

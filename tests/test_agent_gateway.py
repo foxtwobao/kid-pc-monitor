@@ -36,7 +36,8 @@ def test_pairing_uses_stable_device_id_and_records_current_ip(tmp_path, monkeypa
         "device_id": "device-123",
         "hostname": "kid-mac",
         "secret": "ab" * 32,
-        "monitored_users": ["kid"],
+        "monitored_users": [],
+        "available_users": ["kid", "teen"],
         "platform": "macos",
     }, environ_base={"REMOTE_ADDR": "203.0.113.8"})
 
@@ -44,6 +45,48 @@ def test_pairing_uses_stable_device_id_and_records_current_ip(tmp_path, monkeypa
     profile = load_device_profiles()["device-123"]
     assert profile["last_ip"] == "203.0.113.8"
     assert profile["platform"] == "macos"
+    assert profile["monitored_users"] == []
+    assert profile["available_users"] == ["kid", "teen"]
+
+
+def test_repair_preserves_server_configured_users_and_reported_accounts(tmp_path, monkeypatch):
+    configure_gateway_files(tmp_path, monkeypatch)
+    client = app.test_client()
+    client.post("/api/pair", json={
+        "token": "pair-me",
+        "device_id": "device-123",
+        "hostname": "kid-pc",
+        "secret": "ab" * 32,
+        "monitored_users": [],
+        "available_users": ["kid", "teen"],
+    })
+    DESIRED_POLICIES["device-123"] = {
+        "device_id": "device-123",
+        "policy_version": 2,
+        "daily_limit_minutes": 60,
+        "bedtime_windows": [],
+        "monitored_users": ["kid"],
+        "monitor_all_users": False,
+        "exempt_users": [],
+        "warning_minutes": [10],
+        "temporary_extensions": {},
+        "parent_panel_allowed_ips": [],
+        "updated_at": "2026-07-25T12:00:00+08:00",
+    }
+    save_desired_policies()
+
+    response = client.post("/api/pair", json={
+        "token": "pair-me",
+        "device_id": "device-123",
+        "hostname": "kid-pc",
+        "secret": "ab" * 32,
+        "monitored_users": [],
+    })
+
+    assert response.status_code == 200
+    profile = load_device_profiles()["device-123"]
+    assert profile["monitored_users"] == ["kid"]
+    assert profile["available_users"] == ["kid", "teen"]
 
 
 def test_authenticated_poll_receives_command_and_updates_cached_status(tmp_path, monkeypatch):

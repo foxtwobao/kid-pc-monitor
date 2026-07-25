@@ -78,19 +78,15 @@ def write_plist(path: Path, data: dict) -> None:
         plistlib.dump(data, handle, fmt=plistlib.FMT_XML, sort_keys=True)
 
 
-def initial_policy(username: str, hostname: str) -> dict:
-    exempt_users = sorted(
-        admin for admin in admin_usernames()
-        if admin.casefold() != username.casefold()
-    )
+def initial_policy(hostname: str) -> dict:
     return {
         "device_id": hostname,
         "policy_version": 1,
         "daily_limit_minutes": None,
         "bedtime_windows": [],
-        "monitored_users": [username] if username else [],
+        "monitored_users": [],
         "monitor_all_users": False,
-        "exempt_users": exempt_users,
+        "exempt_users": sorted(admin_usernames()),
         "warning_minutes": [10],
         "temporary_extensions": {},
         "parent_panel_allowed_ips": [],
@@ -132,30 +128,6 @@ def selectable_child_users() -> list[pwd.struct_passwd]:
     return [user for user in selectable_users() if user.pw_name.casefold() not in admins]
 
 
-def choose_child_user(requested: str | None) -> pwd.struct_passwd:
-    users = selectable_child_users()
-    if requested:
-        user = pwd.getpwnam(requested)
-        if user not in users:
-            raise ValueError(f"macOS child user must be a standard login account: {requested}")
-        return user
-    if not users:
-        raise RuntimeError("No standard macOS user accounts were found. Create or demote the child account first.")
-    if len(users) == 1:
-        return users[0]
-    print("Select the macOS user to monitor:")
-    for index, user in enumerate(users, start=1):
-        print(f"  [{index}] {user.pw_name}")
-    with open("/dev/tty", "r+", encoding="utf-8") as terminal:
-        while True:
-            terminal.write("Enter user number: ")
-            terminal.flush()
-            choice = terminal.readline().strip()
-            if choice.isdigit() and 1 <= int(choice) <= len(users):
-                return users[int(choice) - 1]
-            terminal.write(f"Enter a number from 1 to {len(users)}.\n")
-
-
 def stop_existing_services() -> None:
     subprocess.run(["/bin/launchctl", "bootout", f"system/{AGENT_LABEL}"], check=False, capture_output=True)
     for user in selectable_users():
@@ -195,28 +167,25 @@ def write_uninstall_hash(token: str) -> None:
     UNINSTALL_HASH_PATH.write_text(hashlib.sha256(token.encode("utf-8")).hexdigest(), encoding="utf-8")
 
 
-def update_initial_policy(username: str, hostname: str) -> None:
+def update_initial_policy(hostname: str) -> None:
     if not POLICY_PATH.exists():
-        atomic_write_json(POLICY_PATH, initial_policy(username, hostname))
+        atomic_write_json(POLICY_PATH, initial_policy(hostname))
         return
     try:
         policy = json.loads(POLICY_PATH.read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
-        policy = initial_policy(username, hostname)
+        policy = initial_policy(hostname)
     else:
         policy["device_id"] = str(policy.get("device_id") or hostname)
-        policy["monitored_users"] = [username]
-        policy["monitor_all_users"] = False
+        policy.setdefault("monitored_users", [])
+        policy.setdefault("monitor_all_users", False)
         exemptions = {
             str(exempt).strip()
             for exempt in policy.get("exempt_users", [])
             if str(exempt).strip()
         }
         exemptions.update(admin_usernames())
-        policy["exempt_users"] = sorted(
-            exempt for exempt in exemptions
-            if exempt.casefold() != username.casefold()
-        )
+        policy["exempt_users"] = sorted(exemptions)
         policy["policy_version"] = max(0, int(policy.get("policy_version", 0))) + 1
         policy["updated_at"] = datetime.now().astimezone().isoformat()
     atomic_write_json(POLICY_PATH, policy)
@@ -242,7 +211,7 @@ def apply_permissions() -> None:
             os.chmod(path, 0o644)
 
 
-def install_launchd_jobs(python_executable: str, child_uid: int) -> None:
+def install_launchd_jobs(python_executable: str, user_uids: list[int]) -> None:
     write_plist(DAEMON_PLIST_PATH, daemon_plist(python_executable))
     write_plist(HELPER_PLIST_PATH, helper_plist(python_executable))
     os.chown(DAEMON_PLIST_PATH, 0, 0)
@@ -252,16 +221,17 @@ def install_launchd_jobs(python_executable: str, child_uid: int) -> None:
     subprocess.run(["/bin/launchctl", "bootstrap", "system", str(DAEMON_PLIST_PATH)], check=True)
     subprocess.run(["/bin/launchctl", "enable", f"system/{AGENT_LABEL}"], check=True)
     subprocess.run(["/bin/launchctl", "kickstart", "-k", f"system/{AGENT_LABEL}"], check=True)
-    subprocess.run(
-        ["/bin/launchctl", "bootstrap", f"gui/{child_uid}", str(HELPER_PLIST_PATH)],
-        check=False,
-        capture_output=True,
-    )
-    subprocess.run(
-        ["/bin/launchctl", "enable", f"gui/{child_uid}/{HELPER_LABEL}"],
-        check=False,
-        capture_output=True,
-    )
+    for user_uid in user_uids:
+        subprocess.run(
+            ["/bin/launchctl", "bootstrap", f"gui/{user_uid}", str(HELPER_PLIST_PATH)],
+            check=False,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["/bin/launchctl", "enable", f"gui/{user_uid}/{HELPER_LABEL}"],
+            check=False,
+            capture_output=True,
+        )
 
 
 def local_ip_for_parent(parent_url: str) -> str | None:
@@ -278,13 +248,20 @@ def local_ip_for_parent(parent_url: str) -> str | None:
         return None
 
 
-def pair_with_parent(parent_url: str, pairing_token: str, secret: str, child_user: str, device_id: str) -> dict:
+def pair_with_parent(
+    parent_url: str,
+    pairing_token: str,
+    secret: str,
+    available_users: list[str],
+    device_id: str,
+) -> dict:
     body = {
         "token": pairing_token,
         "device_id": device_id,
         "hostname": socket.gethostname(),
         "secret": secret,
-        "monitored_users": [child_user],
+        "monitored_users": [],
+        "available_users": available_users,
         "platform": "macos",
     }
     local_ip = local_ip_for_parent(parent_url)
@@ -307,7 +284,6 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--parent-url", required=True)
     parser.add_argument("--pairing-token", required=True)
-    parser.add_argument("--child-user")
     parser.add_argument("--python", default=sys.executable)
     args = parser.parse_args()
     if sys.platform != "darwin":
@@ -316,20 +292,21 @@ def main() -> int:
         raise SystemExit("Run the macOS child installer with sudo.")
     if not args.parent_url.startswith(("http://", "https://")):
         args.parent_url = f"http://{args.parent_url}"
-    child = choose_child_user(args.child_user)
+    login_users = selectable_users()
+    available_users = [user.pw_name for user in selectable_child_users()]
     stop_existing_services()
     copy_agent_files()
     secret = write_secret()
     device_id = write_agent_config(args.parent_url)
     write_uninstall_hash(args.pairing_token)
-    update_initial_policy(child.pw_name, socket.gethostname())
+    update_initial_policy(socket.gethostname())
     HELPER_COMMAND_PATH.touch(exist_ok=True)
     apply_permissions()
-    install_launchd_jobs(os.path.realpath(args.python), child.pw_uid)
-    pair_with_parent(args.parent_url, args.pairing_token, secret, child.pw_name, device_id)
+    install_launchd_jobs(os.path.realpath(args.python), [user.pw_uid for user in login_users])
+    pair_with_parent(args.parent_url, args.pairing_token, secret, available_users, device_id)
     print("Kid PC Monitor macOS child service installed and paired.")
-    print(f"User: {child.pw_name}")
     print(f"Parent: {args.parent_url.rstrip('/')}")
+    print("Monitoring users can now be configured from the parent panel.")
     return 0
 
 

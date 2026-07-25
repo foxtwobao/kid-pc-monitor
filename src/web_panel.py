@@ -127,19 +127,31 @@ def load_device_profiles(profiles_file=None):
     return data if isinstance(data, dict) else {}
 
 
-def save_device_profile(ip, hostname, monitored_users, profiles_file=None, platform=None, last_ip=None):
+def save_device_profile(
+    ip,
+    hostname,
+    monitored_users,
+    profiles_file=None,
+    platform=None,
+    last_ip=None,
+    available_users=None,
+):
     device_id = str(ip).strip()
     if not device_id:
         raise ValueError("device id is required")
     users = [str(user).strip() for user in monitored_users if str(user).strip()]
     path = profiles_file or os.environ.get("KID_PC_DEVICE_PROFILES_FILE", DEVICE_PROFILES_FILE)
     profiles = load_device_profiles(path)
-    profile = {
+    existing = profiles.get(device_id, {}) if isinstance(profiles.get(device_id), dict) else {}
+    profile = dict(existing)
+    profile.update({
         "device_id": device_id,
         "hostname": str(hostname or f"PC at {ip}"),
         "monitored_users": users,
-        "paired_at": datetime.now().isoformat(),
-    }
+        "paired_at": existing.get("paired_at") or datetime.now().isoformat(),
+    })
+    if available_users is not None:
+        profile["available_users"] = clean_user_list(available_users)
     if platform:
         profile["platform"] = str(platform)
     if last_ip:
@@ -149,7 +161,7 @@ def save_device_profile(ip, hostname, monitored_users, profiles_file=None, platf
     return profiles
 
 
-def update_device_profile_runtime(device_id, last_ip, agent_version, profiles_file=None):
+def update_device_profile_runtime(device_id, last_ip, agent_version, available_users=None, profiles_file=None):
     path = profiles_file or os.environ.get("KID_PC_DEVICE_PROFILES_FILE", DEVICE_PROFILES_FILE)
     profiles = load_device_profiles(path)
     profile = profiles.get(str(device_id))
@@ -159,6 +171,11 @@ def update_device_profile_runtime(device_id, last_ip, agent_version, profiles_fi
     for key, value in (("last_ip", last_ip), ("agent_version", agent_version)):
         if value and profile.get(key) != value:
             profile[key] = str(value)
+            changed = True
+    if available_users is not None:
+        users = clean_user_list(available_users)
+        if profile.get("available_users") != users:
+            profile["available_users"] = users
             changed = True
     if changed:
         profiles[str(device_id)] = profile
@@ -280,6 +297,7 @@ def ensure_paired_devices_visible():
             entry["last_ip"] = str(profile["last_ip"])
         if profile.get("agent_version"):
             entry["agent_version"] = str(profile["agent_version"])
+        entry["available_users"] = clean_user_list(profile.get("available_users", []))
         entry["pending_sync"] = str(ip) in PENDING_COMMANDS
         profile_users = [
             str(user).strip()
@@ -663,6 +681,7 @@ def monitored_user_candidates_from_status(status, fallback_users=None):
     state = status.get("state", {}) if status else {}
     candidates.extend(policy.get("monitored_users") or [])
     candidates.extend(fallback_users or [])
+    candidates.extend(status.get("available_users") or [] if status else [])
     candidates.extend((state.get("usage_seconds_by_user") or {}).keys())
     current_user = status.get("current_user") if status else None
     if current_user:
@@ -841,7 +860,9 @@ def apply_desired_policy_to_pc_info(ip, pc_info):
     pc_info["usage_limit"] = policy.get("daily_limit_minutes")
     pc_info["lock_times"] = [window["start"] for window in policy.get("bedtime_windows", [])]
     pc_info["monitored_users"] = list(policy.get("monitored_users", []))
-    pc_info["monitored_user_candidates"] = clean_user_list(pc_info.get("monitored_users", []))
+    pc_info["monitored_user_candidates"] = clean_user_list(
+        list(pc_info.get("available_users", [])) + list(pc_info.get("monitored_users", []))
+    )
     pc_info["account_usage_rows"] = []
     pc_info["time_remaining"] = None
     return pc_info
@@ -855,6 +876,10 @@ def apply_status_to_pc_info(pc_info, status, ip=None):
         pc_info.pop("current_user", None)
         pc_info["today_usage"] = "0m"
         pc_info["time_remaining"] = None
+        pc_info["monitored_user_candidates"] = clean_user_list(
+            list(pc_info.get("available_users", [])) + list(pc_info.get("monitored_users", []))
+        )
+        pc_info["account_usage_rows"] = []
         if ip:
             apply_desired_policy_to_pc_info(ip, pc_info)
         return pc_info
@@ -881,11 +906,11 @@ def apply_status_to_pc_info(pc_info, status, ip=None):
         pc_info["monitored_users"] = list(policy.get("monitored_users") or [])
     pc_info["monitored_user_candidates"] = monitored_user_candidates_from_status(
         status,
-        pc_info.get("monitored_users", []),
+        list(pc_info.get("available_users", [])) + list(pc_info.get("monitored_users", [])),
     )
     pc_info["account_usage_rows"] = account_usage_rows_from_status(
         status,
-        pc_info.get("monitored_users", []),
+        list(pc_info.get("available_users", [])) + list(pc_info.get("monitored_users", [])),
     )
     pc_info["usage_limit"] = policy.get("daily_limit_minutes")
     pc_info["lock_times"] = [window["start"] for window in policy.get("bedtime_windows", [])]
@@ -1095,17 +1120,27 @@ def pair_child():
     monitored_users = data.get("monitored_users") or []
     if isinstance(monitored_users, str):
         monitored_users = [monitored_users]
+    available_users = clean_user_list(data.get("available_users", [])) if "available_users" in data else None
+    existing_profile = load_device_profiles().get(device_id, {})
+    existing_policy = load_desired_policies().get(device_id, {})
+    if isinstance(existing_policy, dict) and existing_policy.get("monitored_users") is not None:
+        monitored_users = existing_policy.get("monitored_users") or []
+    elif isinstance(existing_profile, dict) and existing_profile.get("monitored_users") is not None:
+        monitored_users = existing_profile.get("monitored_users") or monitored_users
     try:
         save_device_secret(device_id, secret)
-        save_device_profile(
+        profiles = save_device_profile(
             device_id,
             hostname,
             monitored_users,
             platform=platform,
             last_ip=last_ip,
+            available_users=available_users,
         )
     except ValueError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
+    profile = profiles.get(device_id, {}) if isinstance(profiles.get(device_id), dict) else {}
+    available_users = clean_user_list(profile.get("available_users", []))
 
     discovered_pcs[device_id] = {
         "hostname": hostname or f"Device {device_id}",
@@ -1114,6 +1149,7 @@ def pair_child():
         "last_seen": datetime.now(),
         "pending_sync": device_id in PENDING_COMMANDS,
         "monitored_users": [str(user).strip() for user in monitored_users if str(user).strip()],
+        "available_users": available_users,
         "platform": platform,
         "last_ip": last_ip,
     }
@@ -1123,6 +1159,7 @@ def pair_child():
         "device_id": device_id,
         "hostname": hostname,
         "monitored_users": monitored_users,
+        "available_users": available_users,
         "platform": platform,
     })
 
@@ -1150,7 +1187,12 @@ def agent_poll():
         "agent_version": agent_version,
         "last_ip": last_ip,
     }
-    profiles = update_device_profile_runtime(device_id, last_ip, agent_version)
+    profiles = update_device_profile_runtime(
+        device_id,
+        last_ip,
+        agent_version,
+        available_users=status.get("available_users") if "available_users" in status else None,
+    )
     profile = profiles.get(device_id, {}) if isinstance(profiles.get(device_id), dict) else {}
     entry = discovered_pcs.setdefault(device_id, {})
     entry.update({
@@ -1158,6 +1200,7 @@ def agent_poll():
         "platform": profile.get("platform"),
         "last_ip": last_ip,
         "agent_version": agent_version,
+        "available_users": clean_user_list(profile.get("available_users", [])),
         "last_seen": datetime.now(),
         "status": "online",
     })
@@ -1615,6 +1658,9 @@ CONTROL_TEMPLATE = '''
                     {{ user }}
                 </label>
                 {% endfor %}
+                {% if not pc_info.get('monitored_user_candidates') %}
+                <p style="color: #999;">Waiting for the client to report local users.</p>
+                {% endif %}
                 <input type="text" id="extra-monitored-users" placeholder="Add users, comma separated">
                 <button class="btn btn-limit" onclick="saveMonitoredUsers()">Save Monitored Users</button>
             </div>

@@ -3,7 +3,6 @@ set -euo pipefail
 
 PARENT_URL=""
 PAIRING_TOKEN=""
-CHILD_USER=""
 REPO_ZIP_URL="https://github.com/foxtwobao/kid-pc-monitor/archive/refs/heads/main.zip"
 
 while [[ $# -gt 0 ]]; do
@@ -14,10 +13,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --pairing-token)
             PAIRING_TOKEN="$2"
-            shift 2
-            ;;
-        --child-user)
-            CHILD_USER="$2"
             shift 2
             ;;
         --repo-zip-url)
@@ -85,8 +80,5 @@ ARGS=(
     --pairing-token "$PAIRING_TOKEN"
     --python "$PYTHON"
 )
-if [[ -n "$CHILD_USER" ]]; then
-    ARGS+=(--child-user "$CHILD_USER")
-fi
 
 "$PYTHON" "$REPO_DIR/scripts/install_macos_service.py" "${ARGS[@]}"

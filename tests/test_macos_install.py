@@ -33,53 +33,41 @@ def test_write_plist_creates_valid_xml(tmp_path):
         assert plistlib.load(handle)["Label"] == "com.kidpcmonitor.agent"
 
 
-def test_initial_policy_monitors_selected_user(monkeypatch):
+def test_initial_policy_starts_without_monitored_users(monkeypatch):
     monkeypatch.setattr(install_macos_service, "admin_usernames", lambda: {"parent"})
 
-    policy = install_macos_service.initial_policy("kid", "kid-mac")
+    policy = install_macos_service.initial_policy("kid-mac")
 
     assert policy["device_id"] == "kid-mac"
-    assert policy["monitored_users"] == ["kid"]
+    assert policy["monitored_users"] == []
     assert policy["exempt_users"] == ["parent"]
     assert policy["policy_version"] == 1
 
 
-def test_initial_policy_does_not_put_selected_admin_in_both_lists(monkeypatch):
-    monkeypatch.setattr(install_macos_service, "admin_usernames", lambda: {"kid", "parent"})
+def test_initial_policy_exempts_all_admins(monkeypatch):
+    monkeypatch.setattr(install_macos_service, "admin_usernames", lambda: {"parent", "second-admin"})
 
-    policy = install_macos_service.initial_policy("kid", "kid-mac")
+    policy = install_macos_service.initial_policy("kid-mac")
 
-    assert policy["monitored_users"] == ["kid"]
-    assert policy["exempt_users"] == ["parent"]
-
-
-def test_choose_child_user_rejects_admin_account(monkeypatch):
-    admin = type("User", (), {"pw_name": "parent"})()
-    monkeypatch.setattr(install_macos_service.pwd, "getpwnam", lambda _username: admin)
-    monkeypatch.setattr(install_macos_service, "selectable_child_users", lambda: [])
-
-    try:
-        install_macos_service.choose_child_user("parent")
-    except ValueError as exc:
-        assert "standard login account" in str(exc)
-    else:
-        raise AssertionError("admin account was accepted as a child user")
+    assert policy["monitored_users"] == []
+    assert policy["exempt_users"] == ["parent", "second-admin"]
 
 
-def test_reinstall_updates_user_without_clearing_existing_limit(tmp_path, monkeypatch):
+def test_reinstall_preserves_users_and_existing_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(install_macos_service, "admin_usernames", lambda: {"parent"})
     policy_path = tmp_path / "policy.json"
     policy_path.write_text(json.dumps({
-        **install_macos_service.initial_policy("old-kid", "kid-mac"),
+        **install_macos_service.initial_policy("kid-mac"),
+        "monitored_users": ["old-kid"],
         "daily_limit_minutes": 90,
     }), encoding="utf-8")
     monkeypatch.setattr(install_macos_service, "POLICY_PATH", policy_path)
 
-    install_macos_service.update_initial_policy("new-kid", "kid-mac")
+    install_macos_service.update_initial_policy("kid-mac")
 
     policy = json.loads(policy_path.read_text(encoding="utf-8"))
     assert policy["daily_limit_minutes"] == 90
-    assert policy["monitored_users"] == ["new-kid"]
+    assert policy["monitored_users"] == ["old-kid"]
     assert policy["exempt_users"] == ["parent"]
     assert policy["policy_version"] == 2
 
