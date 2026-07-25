@@ -1562,7 +1562,7 @@ CONTROL_TEMPLATE = '''
                     <div class="panel-header">
                         <div>
                             <h2>Monitored users</h2>
-                            <p><strong>Monitored Users:</strong> {% if pc_info.get('monitored_users') %}{{ pc_info.monitored_users|join(', ') }}{% else %}Not set{% endif %}</p>
+                            <p><strong>Monitored Users:</strong> <span id="monitored-users-summary">{% if pc_info.get('monitored_users') %}{{ pc_info.monitored_users|join(', ') }}{% else %}Not set{% endif %}</span></p>
                         </div>
                         <svg class="icon icon-lg muted" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#users"></use></svg>
                     </div>
@@ -1780,9 +1780,16 @@ CONTROL_TEMPLATE = '''
             .then(data => {
                 showStatus(data.response, data.success);
                 if (data.success) {
+                    const summary = document.getElementById('monitored-users-summary');
+                    if (summary) {
+                        summary.textContent = users.length ? users.join(', ') : 'Not set';
+                    }
+                    if (extraInput) {
+                        extraInput.value = '';
+                    }
                     setTimeout(() => {
                         location.reload();
-                    }, 1000);
+                    }, 11000);
                 }
             });
         }

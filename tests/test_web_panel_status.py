@@ -866,9 +866,11 @@ def test_control_page_shows_monitored_user_checkboxes(monkeypatch):
 
     assert response.status_code == 200
     assert b"monitored-users-form" in response.data
+    assert b'id="monitored-users-summary"' in response.data
     assert b'value="Phil" checked' in response.data
     assert b'value="DESKTOP\\foxandcat"' in response.data
     assert b"saveMonitoredUsers()" in response.data
+    assert b"summary.textContent = users.length ? users.join(', ') : 'Not set';" in response.data
 
 
 def test_set_monitored_users_action_sends_full_policy(tmp_path, monkeypatch):
