@@ -17,6 +17,7 @@ enum AgentRuntime {
             architecture: architecture(),
             statusProvider: { try core.status() },
             commandHandler: { try core.handleCommand($0) },
+            updateHandler: BinaryUpdater.apply,
             resultURL: Paths.commandResults
         )
         var nextPoll = Date.distantPast

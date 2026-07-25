@@ -39,4 +39,11 @@ final class AuthTests: XCTestCase {
         _ = try AgentAuth.verify(envelope, secret: Data("secret".utf8), now: 1000, nonceStore: store)
         XCTAssertThrowsError(try AgentAuth.verify(envelope, secret: Data("secret".utf8), now: 1000, nonceStore: store))
     }
+
+    func testVersionComparisonIsNumeric() {
+        XCTAssertTrue(isNewerVersion("1.10.0", than: "1.9.9"))
+        XCTAssertTrue(isNewerVersion("2.0", than: "1.99.99"))
+        XCTAssertFalse(isNewerVersion("1.0.0", than: "1.0"))
+        XCTAssertFalse(isNewerVersion("0.9.9", than: "1.0.0"))
+    }
 }

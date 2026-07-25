@@ -14,6 +14,7 @@ from src.web_panel import (
     query_status,
     DESIRED_POLICIES,
     save_desired_policies,
+    swift_agent_update_manifest,
 )
 
 
@@ -195,7 +196,7 @@ def test_old_agent_receives_signed_update_manifest(tmp_path, monkeypatch):
     assert f"/api/agent/package/{AGENT_VERSION}" in body["update"]["url"]
 
 
-def test_swift_agent_does_not_receive_python_source_update(tmp_path, monkeypatch):
+def test_swift_agent_receives_native_update_manifest(tmp_path, monkeypatch):
     configure_gateway_files(tmp_path, monkeypatch)
     app.test_client().post("/api/pair", json={
         "token": "pair-me",
@@ -214,14 +215,54 @@ def test_swift_agent_does_not_receive_python_source_update(tmp_path, monkeypatch
         "status": {"current_user": "kid", "policy": None, "state": {}},
         "results": [],
     }, bytes.fromhex("ab" * 32))
+    monkeypatch.setattr(
+        "src.web_panel.swift_agent_update_manifest",
+        lambda architecture: {
+            "version": AGENT_VERSION,
+            "url": f"https://downloads.example/kidpc-monitor-{architecture}",
+            "sha256": "c" * 64,
+        },
+    )
 
     response = app.test_client().post("/api/agent/poll", json=envelope)
     body = verify_message(response.get_json(), bytes.fromhex("ab" * 32), None, NonceStore())
 
-    assert body["update"] is None
+    assert body["update"] == {
+        "version": AGENT_VERSION,
+        "url": "https://downloads.example/kidpc-monitor-arm64",
+        "sha256": "c" * 64,
+    }
     profile = load_device_profiles()["device-123"]
     assert profile["runtime"] == "swift"
     assert profile["architecture"] == "arm64"
+
+
+def test_swift_update_manifest_reads_release_checksum(monkeypatch):
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self):
+            return ("a" * 64 + "  kidpc-monitor-macos-arm64\n").encode("ascii")
+
+    calls = []
+    monkeypatch.setenv("KID_PC_SWIFT_RELEASE_BASE", "https://downloads.example/swift-v9.0.0")
+
+    manifest = swift_agent_update_manifest(
+        "arm64",
+        version="9.0.0",
+        opener=lambda url, timeout: calls.append((url, timeout)) or Response(),
+    )
+
+    assert manifest == {
+        "version": "9.0.0",
+        "url": "https://downloads.example/swift-v9.0.0/kidpc-monitor-macos-arm64",
+        "sha256": "a" * 64,
+    }
+    assert calls == [("https://downloads.example/swift-v9.0.0/kidpc-monitor-macos-arm64.sha256", 15)]
 
 
 def test_agent_package_endpoint_contains_cross_platform_runtime():

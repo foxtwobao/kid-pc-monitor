@@ -28,6 +28,7 @@ private struct ResultState: Codable {
 public final class AgentPoller {
     public typealias StatusProvider = () throws -> JSONValue
     public typealias CommandHandler = (JSONValue) throws -> JSONValue
+    public typealias UpdateHandler = (JSONValue) async throws -> Void
 
     private let serverURL: URL
     private let deviceID: String
@@ -37,6 +38,7 @@ public final class AgentPoller {
     private let architecture: String
     private let statusProvider: StatusProvider
     private let commandHandler: CommandHandler
+    private let updateHandler: UpdateHandler?
     private let session: URLSession
     private let resultURL: URL?
     private let responseNonces = NonceStore()
@@ -52,6 +54,7 @@ public final class AgentPoller {
         architecture: String,
         statusProvider: @escaping StatusProvider,
         commandHandler: @escaping CommandHandler,
+        updateHandler: UpdateHandler? = nil,
         session: URLSession = .shared,
         resultURL: URL? = nil
     ) throws {
@@ -63,6 +66,7 @@ public final class AgentPoller {
         self.architecture = architecture
         self.statusProvider = statusProvider
         self.commandHandler = commandHandler
+        self.updateHandler = updateHandler
         self.session = session
         self.resultURL = resultURL
         try loadResults()
@@ -96,6 +100,13 @@ public final class AgentPoller {
             pendingResults.removeFirst(min(sentResults.count, pendingResults.count))
             sentResults.forEach { completedCommandIDs.remove($0.commandID) }
             try saveResults()
+        }
+        if let update = responseBody.objectValue?["update"],
+           update != .null,
+           let candidate = update.objectValue?["version"]?.stringValue,
+           isNewerVersion(candidate, than: agentVersion),
+           let updateHandler {
+            try await updateHandler(update)
         }
         if let command = responseBody.objectValue?["command"], command != .null {
             try execute(command)
@@ -133,6 +144,21 @@ public final class AgentPoller {
             completedCommandIDs: Array(completedCommandIDs).suffix(100).map { $0 }
         )
         try AtomicFile.write(try JSONEncoder.kidPC.encode(stored), to: resultURL)
+    }
+}
+
+public func isNewerVersion(_ candidate: String, than current: String) -> Bool {
+    let candidateParts = versionParts(candidate)
+    let currentParts = versionParts(current)
+    let width = max(candidateParts.count, currentParts.count)
+    let paddedCandidate = candidateParts + Array(repeating: 0, count: width - candidateParts.count)
+    let paddedCurrent = currentParts + Array(repeating: 0, count: width - currentParts.count)
+    return paddedCurrent.lexicographicallyPrecedes(paddedCandidate)
+}
+
+private func versionParts(_ value: String) -> [Int] {
+    value.split(separator: ".", omittingEmptySubsequences: false).map { part in
+        Int(part.filter(\.isNumber)) ?? 0
     }
 }
 

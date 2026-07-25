@@ -11,6 +11,7 @@ import zipfile
 import hashlib
 import hmac
 from datetime import datetime
+from urllib.request import urlopen
 
 from src.agent_auth import NonceStore, sign_message, verify_message
 from src.policy import Policy
@@ -37,6 +38,7 @@ AGENT_POLL_NONCES = NonceStore()
 AGENT_GATEWAY_LOCK = threading.RLock()
 AGENT_OFFLINE_SECONDS = 45
 AGENT_PACKAGE_CACHE = {}
+SWIFT_UPDATE_MANIFEST_CACHE = {}
 
 
 @app.before_request
@@ -624,6 +626,28 @@ def agent_package() -> tuple[bytes, str]:
     cached = (package, hashlib.sha256(package).hexdigest())
     AGENT_PACKAGE_CACHE[AGENT_VERSION] = cached
     return cached
+
+
+def swift_agent_update_manifest(architecture, version=AGENT_VERSION, opener=urlopen):
+    architecture = str(architecture or "").strip().lower()
+    if architecture not in {"arm64", "x86_64"}:
+        raise ValueError("unsupported Swift agent architecture")
+    cache_key = (version, architecture)
+    cached = SWIFT_UPDATE_MANIFEST_CACHE.get(cache_key)
+    if cached:
+        return dict(cached)
+    release_base = os.environ.get(
+        "KID_PC_SWIFT_RELEASE_BASE",
+        f"https://github.com/foxtwobao/kid-pc-monitor/releases/download/swift-v{version}",
+    ).rstrip("/")
+    asset_url = f"{release_base}/kidpc-monitor-macos-{architecture}"
+    with opener(f"{asset_url}.sha256", timeout=15) as response:
+        checksum = response.read().decode("ascii").split()[0].lower()
+    if len(checksum) != 64 or any(character not in "0123456789abcdef" for character in checksum):
+        raise ValueError("invalid Swift agent checksum")
+    manifest = {"version": version, "url": asset_url, "sha256": checksum}
+    SWIFT_UPDATE_MANIFEST_CACHE[cache_key] = manifest
+    return dict(manifest)
 
 
 load_pending_commands()
@@ -1264,14 +1288,20 @@ def agent_poll():
     ensure_desired_policy_command(device_id, status)
     command = next_agent_command(device_id)
     update = None
-    if agent_version != AGENT_VERSION and runtime != "swift":
-        _package, package_sha256 = agent_package()
-        public_base = os.environ.get("KID_PC_PUBLIC_URL", request.url_root).rstrip("/")
-        update = {
-            "version": AGENT_VERSION,
-            "url": f"{public_base}/api/agent/package/{AGENT_VERSION}",
-            "sha256": package_sha256,
-        }
+    if agent_version != AGENT_VERSION:
+        if runtime == "swift":
+            try:
+                update = swift_agent_update_manifest(architecture)
+            except (OSError, ValueError):
+                update = None
+        else:
+            _package, package_sha256 = agent_package()
+            public_base = os.environ.get("KID_PC_PUBLIC_URL", request.url_root).rstrip("/")
+            update = {
+                "version": AGENT_VERSION,
+                "url": f"{public_base}/api/agent/package/{AGENT_VERSION}",
+                "sha256": package_sha256,
+            }
     response_body = {"command": command, "update": update, "poll_after_seconds": 5}
     return jsonify(sign_message(response_body, secret))
 
