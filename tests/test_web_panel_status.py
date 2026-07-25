@@ -1084,3 +1084,17 @@ def test_save_device_secret_rejects_non_hex_secret(tmp_path):
         assert "64 hex" in str(exc)
     else:
         raise AssertionError("expected invalid secret to be rejected")
+
+
+def test_panel_static_assets_are_served():
+    client = app.test_client()
+
+    css_response = client.get("/static/panel.css")
+    icons_response = client.get("/static/icons.svg")
+    favicon_response = client.get("/static/favicon.svg")
+
+    assert css_response.status_code == 200
+    assert b"--accent: #177a58" in css_response.data
+    assert icons_response.status_code == 200
+    assert b'id="shield"' in icons_response.data
+    assert favicon_response.status_code == 200

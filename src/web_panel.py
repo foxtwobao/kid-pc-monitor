@@ -17,7 +17,7 @@ from src.policy import Policy
 from src.state_store import atomic_write_json
 from src.version import AGENT_VERSION
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder=str(Path(__file__).resolve().parent.parent / "static"))
 
 # Store discovered PCs
 discovered_pcs = {}
@@ -1255,554 +1255,438 @@ def agent_package_download(version):
 # HTML Templates
 INDEX_TEMPLATE = '''
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Kids PC Control Panel</title>
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            margin: 0;
-            padding: 20px;
-            background-color: #f0f0f0;
-        }
-        .container {
-            max-width: 600px;
-            margin: 0 auto;
-        }
-        h1 {
-            color: #333;
-            text-align: center;
-        }
-        .scan-btn {
-            display: block;
-            width: 100%;
-            padding: 15px;
-            margin: 20px 0;
-            background-color: #4CAF50;
-            color: white;
-            border: none;
-            border-radius: 5px;
-            font-size: 16px;
-            cursor: pointer;
-        }
-        .scan-btn:hover {
-            background-color: #45a049;
-        }
-        .pc-card {
-            background: white;
-            padding: 20px;
-            margin: 10px 0;
-            border-radius: 10px;
-            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-            cursor: pointer;
-            transition: transform 0.2s;
-        }
-        .pc-card:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 4px 10px rgba(0,0,0,0.15);
-        }
-        .pc-name {
-            font-size: 18px;
-            font-weight: bold;
-            color: #333;
-        }
-        .pc-ip {
-            color: #666;
-            font-size: 14px;
-        }
-        .status {
-            display: inline-block;
-            padding: 5px 10px;
-            border-radius: 15px;
-            font-size: 12px;
-            margin-top: 10px;
-        }
-        .status.online {
-            background-color: #4CAF50;
-            color: white;
-        }
-        .status.locked {
-            background-color: #ff9800;
-            color: white;
-        }
-        .status.offline {
-            background-color: #9e9e9e;
-            color: white;
-        }
-        .last-scan {
-            text-align: center;
-            color: #666;
-            font-size: 14px;
-            margin-top: 20px;
-        }
-        .install-panel {
-            background: white;
-            padding: 16px;
-            margin: 16px 0 20px;
-            border-radius: 8px;
-            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-        }
-        .install-panel h2 {
-            margin: 0 0 10px;
-            color: #333;
-            font-size: 18px;
-        }
-        .install-command {
-            width: 100%;
-            min-height: 120px;
-            box-sizing: border-box;
-            padding: 10px;
-            border: 1px solid #ddd;
-            border-radius: 5px;
-            font-family: Consolas, monospace;
-            font-size: 13px;
-            resize: vertical;
-        }
-        .copy-btn {
-            width: 100%;
-            padding: 12px;
-            margin-top: 10px;
-            background-color: #2196F3;
-            color: white;
-            border: none;
-            border-radius: 5px;
-            font-size: 15px;
-            cursor: pointer;
-        }
-        .copy-btn:hover {
-            background-color: #0b7dda;
-        }
-    </style>
+    <title>Kid PC Monitor</title>
+    <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}">
     <script>
-        // Auto-refresh every 30 seconds
         setTimeout(function() {
             location.reload();
         }, 30000);
-        function copyInstallCommand(elementId) {
+
+        function copyInstallCommand(elementId, button) {
             const command = document.getElementById(elementId);
             command.select();
             command.setSelectionRange(0, command.value.length);
-            navigator.clipboard.writeText(command.value).catch(function() {
+            const copy = navigator.clipboard
+                ? navigator.clipboard.writeText(command.value)
+                : Promise.reject();
+            copy.catch(function() {
                 document.execCommand('copy');
+            }).finally(function() {
+                const label = button.querySelector('span');
+                if (!label) return;
+                const original = label.textContent;
+                label.textContent = 'Copied';
+                setTimeout(function() { label.textContent = original; }, 1600);
             });
+        }
+
+        function selectInstallTab(name) {
+            document.querySelectorAll('.tab-button').forEach(function(button) {
+                const active = button.dataset.tab === name;
+                button.classList.toggle('active', active);
+                button.setAttribute('aria-selected', active ? 'true' : 'false');
+            });
+            document.querySelectorAll('.tab-panel').forEach(function(panel) {
+                panel.hidden = panel.dataset.panel !== name;
+            });
+        }
+
+        function openInstallPanel() {
+            const panel = document.getElementById('install-disclosure');
+            panel.open = true;
+            panel.scrollIntoView({behavior: 'smooth', block: 'start'});
         }
     </script>
 </head>
 <body>
-    <div class="container">
-        <h1>👨‍👩‍👧‍👦 Kids PC Control Panel</h1>
-
-        <div class="install-panel">
-            <h2>Child Windows install command</h2>
-            <textarea id="child-install-command" class="install-command" readonly>{{ child_install_command }}</textarea>
-            <button type="button" class="copy-btn" onclick="copyInstallCommand('child-install-command')">Copy Windows command</button>
-        </div>
-
-        <div class="install-panel">
-            <h2>Child macOS install command</h2>
-            <textarea id="mac-child-install-command" class="install-command" readonly>{{ mac_child_install_command }}</textarea>
-            <button type="button" class="copy-btn" onclick="copyInstallCommand('mac-child-install-command')">Copy macOS command</button>
-        </div>
-        
-        <button onclick="location.href='/scan'" class="scan-btn">
-            Refresh devices
-        </button>
-        
-        {% if pcs %}
-            <h2>Available devices:</h2>
-            {% for ip, info in pcs.items() %}
-            <div class="pc-card" onclick="location.href='/control/{{ ip }}'">
-                <div class="pc-name">💻 {{ info.hostname }}</div>
-                <div class="pc-ip">Device: {{ ip }}</div>
-                {% if info.get('last_ip') %}
-                <div class="pc-ip">Last IP: {{ info.last_ip }}</div>
-                {% endif %}
-                {% if info.get('platform') %}
-                <div class="pc-ip">Platform: {{ info.platform }}</div>
-                {% endif %}
-                {% if info.get('agent_version') %}
-                <div class="pc-ip">Agent: {{ info.agent_version }}</div>
-                {% endif %}
-                <div class="pc-ip">👥 Monitored Users:
-                    {% if info.get('monitored_users') %}
-                    {{ info.monitored_users|join(', ') }}
-                    {% else %}
-                    Not set
-                    {% endif %}
-                </div>
-                {% if info.get('current_user') %}
-                <div class="pc-ip">👤 User: {{ info.current_user }}</div>
-                {% endif %}
-                <div class="pc-ip">📡 Status: {{ info.get('client_status', 'Offline') }}</div>
-                <div class="pc-ip">⏱️ Today: {{ info.get('today_usage', '0m') }}</div>
-                {% if info.get('pending_sync') %}
-                <div class="pc-ip" style="color: #ff9800;">⏳ Pending policy sync</div>
-                {% endif %}
-                {% if info.get('client_status') == 'Offline' %}
-                <span class="status offline">● OFFLINE</span>
-                {% elif info.locked %}
-                <span class="status locked">🔒 LOCKED</span>
-                {% else %}
-                <span class="status online">● ONLINE</span>
-                {% endif %}
+    <header class="topbar">
+        <div class="topbar-inner">
+            <a href="/" class="brand" aria-label="Kid PC Monitor home">
+                <span class="brand-mark">
+                    <svg class="icon icon-lg" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#shield"></use></svg>
+                </span>
+                <span>Kid PC Monitor</span>
+            </a>
+            <div class="topbar-actions">
+                <button type="button" class="button" onclick="openInstallPanel()">
+                    <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#plus"></use></svg>
+                    <span>Add device</span>
+                </button>
+                <a href="/scan" class="button button-primary">
+                    <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#refresh"></use></svg>
+                    <span>Refresh</span>
+                </a>
             </div>
-            {% endfor %}
-        {% else %}
-            <p style="text-align: center; color: #666;">
-                No devices have connected yet.
-            </p>
-        {% endif %}
-        
-        {% if last_scan %}
-        <div class="last-scan">
-            Last scan: {{ last_scan.strftime('%I:%M %p') }}
         </div>
+    </header>
+
+    <main class="page">
+        <section class="page-heading">
+            <div>
+                <h1>Devices</h1>
+                <p>{{ pcs|length }} registered device{% if pcs|length != 1 %}s{% endif %}</p>
+            </div>
+            {% if last_scan %}
+            <p>Last refreshed {{ last_scan.strftime('%H:%M') }}</p>
+            {% endif %}
+        </section>
+
+        {% if pcs %}
+        <section class="device-list" aria-label="Registered devices">
+            {% for ip, info in pcs.items() %}
+            <a class="device-row" href="/control/{{ ip }}">
+                <div class="device-identity">
+                    <span class="device-icon">
+                        <svg class="icon icon-lg" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#monitor"></use></svg>
+                    </span>
+                    <div>
+                        <h2 class="device-name">{{ info.hostname }}</h2>
+                        <div class="device-meta">
+                            {{ info.get('platform', 'Legacy device')|capitalize }}
+                            {% if info.get('last_ip') %} · {{ info.last_ip }}{% endif %}
+                        </div>
+                        <div class="device-meta">{{ ip }}</div>
+                        <div class="device-status-line">
+                            {% if info.get('client_status') == 'Offline' %}
+                            <span class="status-chip status-offline"><span class="status-dot"></span>Offline</span>
+                            {% elif info.locked %}
+                            <span class="status-chip status-locked"><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#lock"></use></svg>Locked</span>
+                            {% else %}
+                            <span class="status-chip status-online"><span class="status-dot"></span>Online</span>
+                            {% endif %}
+                            {% if info.get('pending_sync') %}
+                            <span class="status-chip status-pending">Pending sync</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+
+                <div class="device-data">
+                    <span class="data-label">Current user</span>
+                    <span class="data-value">{{ info.get('current_user', 'No active user') }}</span>
+                </div>
+                <div class="device-data">
+                    <span class="data-label">Monitored Users:</span>
+                    <span class="data-value">
+                        {% if info.get('monitored_users') %}{{ info.monitored_users|join(', ') }}{% else %}Not set{% endif %}
+                    </span>
+                </div>
+                <div class="device-data device-agent">
+                    <span class="data-label">Today / Agent</span>
+                    <span class="data-value">{{ info.get('today_usage', '0m') }}{% if info.get('agent_version') %} · {{ info.agent_version }}{% endif %}</span>
+                </div>
+                <svg class="icon device-chevron" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#chevron-right"></use></svg>
+            </a>
+            {% endfor %}
+        </section>
+        {% else %}
+        <section class="device-list empty-state">
+            <span class="device-icon">
+                <svg class="icon icon-lg" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#monitor"></use></svg>
+            </span>
+            <h2>No devices connected</h2>
+            <p>Add a Windows PC or Mac to begin.</p>
+        </section>
         {% endif %}
-    </div>
+
+        <details class="install-disclosure" id="install-disclosure">
+            <summary>
+                <span class="install-summary-title">
+                    <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#plus"></use></svg>
+                    Add a device
+                </span>
+                <svg class="icon install-chevron" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#chevron-down"></use></svg>
+            </summary>
+            <div class="install-content">
+                <div class="tab-list" role="tablist" aria-label="Install platform">
+                    <button type="button" class="tab-button active" data-tab="windows" role="tab" aria-selected="true" onclick="selectInstallTab('windows')">Windows</button>
+                    <button type="button" class="tab-button" data-tab="macos" role="tab" aria-selected="false" onclick="selectInstallTab('macos')">macOS</button>
+                </div>
+
+                <div class="tab-panel" data-panel="windows">
+                    <textarea id="child-install-command" class="command-box" readonly aria-label="Windows install command">{{ child_install_command }}</textarea>
+                    <div class="command-actions">
+                        <button type="button" class="button button-primary" onclick="copyInstallCommand('child-install-command', this)">
+                            <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#copy"></use></svg>
+                            <span>Copy command</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="tab-panel" data-panel="macos" hidden>
+                    <textarea id="mac-child-install-command" class="command-box" readonly aria-label="macOS install command">{{ mac_child_install_command }}</textarea>
+                    <div class="command-actions">
+                        <button type="button" class="button button-primary" onclick="copyInstallCommand('mac-child-install-command', this)">
+                            <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#copy"></use></svg>
+                            <span>Copy command</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </details>
+
+        {% if last_scan %}
+        <div class="footer-meta">Last scan: {{ last_scan.strftime('%I:%M %p') }}</div>
+        {% endif %}
+    </main>
 </body>
 </html>
 '''
 
 CONTROL_TEMPLATE = '''
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Control {{ pc_info.hostname }}</title>
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            margin: 0;
-            padding: 20px;
-            background-color: #f0f0f0;
-        }
-        .container {
-            max-width: 500px;
-            margin: 0 auto;
-        }
-        h1 {
-            color: #333;
-            text-align: center;
-            font-size: 24px;
-        }
-        .back-btn {
-            display: inline-block;
-            padding: 10px 20px;
-            background-color: #666;
-            color: white;
-            text-decoration: none;
-            border-radius: 5px;
-            margin-bottom: 20px;
-        }
-        .action-group {
-            background: white;
-            padding: 20px;
-            margin: 15px 0;
-            border-radius: 10px;
-            box-shadow: 0 2px 5px rgba(0,0,0,0.1);
-        }
-        .action-title {
-            font-size: 18px;
-            font-weight: bold;
-            margin-bottom: 15px;
-            color: #333;
-        }
-        .btn {
-            display: block;
-            width: 100%;
-            padding: 15px;
-            margin: 10px 0;
-            border: none;
-            border-radius: 5px;
-            font-size: 16px;
-            cursor: pointer;
-            transition: background-color 0.3s;
-        }
-        .btn-lock {
-            background-color: #ff9800;
-            color: white;
-        }
-        .btn-lock:hover {
-            background-color: #e68900;
-        }
-        .btn-shutdown {
-            background-color: #f44336;
-            color: white;
-        }
-        .btn-shutdown:hover {
-            background-color: #da190b;
-        }
-        .btn-message {
-            background-color: #2196F3;
-            color: white;
-        }
-        .btn-message:hover {
-            background-color: #0b7dda;
-        }
-        .btn-limit {
-            background-color: #9c27b0;
-            color: white;
-        }
-        .btn-limit:hover {
-            background-color: #7b1fa2;
-        }
-        input[type="text"], input[type="number"], input[type="time"] {
-            width: 100%;
-            padding: 10px;
-            margin: 10px 0;
-            border: 1px solid #ddd;
-            border-radius: 5px;
-            box-sizing: border-box;
-            font-size: 16px;
-        }
-        .quick-limit {
-            display: inline-block;
-            padding: 8px 15px;
-            margin: 5px;
-            background-color: #e0e0e0;
-            border-radius: 20px;
-            cursor: pointer;
-            font-size: 14px;
-        }
-        .quick-limit:hover {
-            background-color: #d0d0d0;
-        }
-        .unlock-options {
-            display: none;
-            margin-top: 12px;
-        }
-        .unlock-grid {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 8px;
-            margin-top: 10px;
-        }
-        .unlock-choice {
-            padding: 10px;
-            background-color: #2196F3;
-            color: white;
-            border: none;
-            border-radius: 5px;
-            cursor: pointer;
-            font-size: 14px;
-        }
-        .unlock-choice:hover {
-            background-color: #1976D2;
-        }
-        .monitored-users-form {
-            margin-top: 10px;
-        }
-        .user-option {
-            display: block;
-            margin: 6px 0;
-            font-size: 14px;
-        }
-        .user-option input {
-            width: auto;
-            margin-right: 6px;
-        }
-        .usage-table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 10px;
-            font-size: 14px;
-        }
-        .usage-table th,
-        .usage-table td {
-            border-bottom: 1px solid #eee;
-            padding: 8px 4px;
-            text-align: left;
-            vertical-align: top;
-        }
-        .usage-table th {
-            color: #555;
-            font-weight: bold;
-        }
-        .status-message {
-            padding: 15px;
-            margin: 15px 0;
-            border-radius: 5px;
-            text-align: center;
-            display: none;
-        }
-        .status-message.success {
-            background-color: #d4edda;
-            color: #155724;
-        }
-        .status-message.error {
-            background-color: #f8d7da;
-            color: #721c24;
-        }
-    </style>
+    <title>{{ pc_info.hostname }} · Kid PC Monitor</title>
+    <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='panel.css') }}">
 </head>
 <body>
-    <div class="container">
-        <a href="/" class="back-btn">← Back to PCs</a>
-
-        <h1>💻 {{ pc_info.hostname }}</h1>
-        <p style="text-align: center; color: #666;">{{ ip }}</p>
-        {% if pc_info.get('current_user') %}
-        <p style="text-align: center; color: #666;">👤 User: <strong>{{ pc_info.current_user }}</strong></p>
-        {% endif %}
-        {% if pc_info.get('pending_sync') %}
-        <p style="text-align: center; color: #ff9800;">⏳ Pending policy sync. The child PC has not acknowledged the latest change yet.</p>
-        {% endif %}
-
-        <!-- Display Current Settings (Always Visible) -->
-        <div class="action-group">
-            <div class="action-title">📊 Current Settings</div>
-
-            <p>📡 <strong>Client Status:</strong> {{ pc_info.get('client_status', 'Offline') }}</p>
-
-            {% if pc_info.get('monitored_user_status') %}
-            <p>👤 <strong>Monitored User Status:</strong> {{ pc_info.monitored_user_status }}</p>
-            {% endif %}
-
-            <p>👥 <strong>Monitored Users:</strong>
-            {% if pc_info.get('monitored_users') %}
-                {{ pc_info.monitored_users|join(', ') }}
-            {% else %}
-                <span style="color: #999;">Not set</span>
-            {% endif %}
-            </p>
-
-            <div id="monitored-users-form" class="monitored-users-form">
-                {% for user in pc_info.get('monitored_user_candidates', []) %}
-                <label class="user-option">
-                    <input type="checkbox" name="monitored-user" value="{{ user }}" {% if user in pc_info.get('monitored_users', []) %}checked{% endif %}>
-                    {{ user }}
-                </label>
-                {% endfor %}
-                {% if not pc_info.get('monitored_user_candidates') %}
-                <p style="color: #999;">Waiting for the client to report local users.</p>
-                {% endif %}
-                <input type="text" id="extra-monitored-users" placeholder="Add users, comma separated">
-                <button class="btn btn-limit" onclick="saveMonitoredUsers()">Save Monitored Users</button>
-            </div>
-
-            <!-- Daily Usage Limit -->
-            <p>⏱️ <strong>Daily Limit Rule:</strong>
-            {% if pc_info.get('usage_limit') is not none %}
-                {{ pc_info.usage_limit }} minutes per monitored user ({{ (pc_info.usage_limit / 60)|round(1) }} hours)
-                <button onclick="clearLimit('usage')" style="margin-left: 10px; padding: 5px 10px; background-color: #f44336; color: white; border: none; border-radius: 3px; cursor: pointer; font-size: 12px;">❌ Clear</button>
-            {% else %}
-                <span style="color: #999;">Not set</span>
-            {% endif %}
-            </p>
-
-            {% if pc_info.get('account_usage_rows') %}
-            <div>
-                <strong>📈 Account Usage</strong>
-                <table class="usage-table">
-                    <thead>
-                        <tr>
-                            <th>User</th>
-                            <th>Status</th>
-                            <th>Today</th>
-                            <th>Remaining</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for row in pc_info.account_usage_rows %}
-                        <tr>
-                            <td>{{ row.username }}</td>
-                            <td>{{ row.status }}</td>
-                            <td>{{ row.today_usage }}</td>
-                            <td>{{ row.time_remaining }}</td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-            {% endif %}
-
-            {% if pc_info.get('temporary_unlock') %}
-            <p>🔓 <strong>Temporary Unlock:</strong> {{ pc_info.temporary_unlock }}
-                <button onclick="performAction('cancel_temporary_unlock')" style="margin-left: 10px; padding: 5px 10px; background-color: #f44336; color: white; border: none; border-radius: 3px; cursor: pointer; font-size: 12px;">Cancel Temporary Unlock</button>
-            </p>
-            {% endif %}
-
-            <!-- Scheduled Locks -->
-            <p>🕐 <strong>Scheduled Locks:</strong>
-            {% if pc_info.get('lock_times') %}
-                {{ pc_info.lock_times|join(', ') }}
-                <button onclick="clearLimit('locks')" style="margin-left: 10px; padding: 5px 10px; background-color: #f44336; color: white; border: none; border-radius: 3px; cursor: pointer; font-size: 12px;">❌ Clear</button>
-            {% else %}
-                <span style="color: #999;">Not set</span>
-            {% endif %}
-            </p>
-
-            <!-- Clear All Button -->
-            {% if pc_info.get('usage_limit') is not none or pc_info.get('lock_times') %}
-            <button onclick="clearLimit('all')" style="width: 100%; margin-top: 10px; padding: 10px; background-color: #ff5722; color: white; border: none; border-radius: 5px; cursor: pointer; font-size: 14px;">🗑️ Clear All Limits</button>
-            {% endif %}
+    <header class="topbar">
+        <div class="topbar-inner">
+            <a href="/" class="brand" aria-label="Kid PC Monitor home">
+                <span class="brand-mark">
+                    <svg class="icon icon-lg" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#shield"></use></svg>
+                </span>
+                <span>Kid PC Monitor</span>
+            </a>
+            <a href="/" class="back-link">
+                <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#arrow-left"></use></svg>
+                <span class="back-label">Devices</span>
+            </a>
         </div>
+    </header>
 
-        {% if pc_info.locked %}
-        <div class="status-message" style="display: block; background-color: #fff3cd; color: #856404;">
-            🔒 This computer is currently LOCKED
-            <button class="btn btn-limit" style="margin-top: 12px;" onclick="showUnlockOptions()">
-                Unlock Computer
-            </button>
-            <div id="unlock-options" class="unlock-options">
-                <div class="unlock-grid">
-                    <button class="unlock-choice" onclick="temporaryUnlockMinutes(30)">30 min</button>
-                    <button class="unlock-choice" onclick="temporaryUnlockMinutes(60)">1 hour</button>
-                    <button class="unlock-choice" onclick="temporaryUnlockMinutes(120)">2 hours</button>
-                    <button class="unlock-choice" onclick="temporaryUnlockMinutes(180)">3 hours</button>
-                    <button class="unlock-choice" onclick="temporaryUnlockUntil('bedtime')">Until bedtime</button>
-                    <button class="unlock-choice" onclick="temporaryUnlockUntil('end_of_day')">All day</button>
+    <main class="page">
+        <section class="device-heading">
+            <div>
+                <div class="device-title-row">
+                    <h1>{{ pc_info.hostname }}</h1>
+                    {% if pc_info.get('client_status') == 'Offline' %}
+                    <span class="status-chip status-offline"><span class="status-dot"></span>Offline</span>
+                    {% elif pc_info.locked %}
+                    <span class="status-chip status-locked"><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#lock"></use></svg>Locked</span>
+                    {% else %}
+                    <span class="status-chip status-online"><span class="status-dot"></span>Online</span>
+                    {% endif %}
+                </div>
+                <div class="device-submeta">
+                    <span>{{ ip }}</span>
+                    {% if pc_info.get('current_user') %}<span>Current user: {{ pc_info.current_user }}</span>{% endif %}
+                    {% if pc_info.get('platform') %}<span>{{ pc_info.platform|capitalize }}</span>{% endif %}
+                    {% if pc_info.get('agent_version') %}<span>Agent {{ pc_info.agent_version }}</span>{% endif %}
                 </div>
             </div>
+        </section>
+
+        {% if pc_info.get('pending_sync') %}
+        <div class="notice">
+            <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#alert"></use></svg>
+            <span>Pending policy sync. The child PC has not acknowledged the latest change yet.</span>
         </div>
         {% endif %}
-        
-        <div id="status-message" class="status-message"></div>
-        
-        <div class="action-group">
-            <div class="action-title">🔒 Quick Actions</div>
-            <button class="btn btn-lock" onclick="performAction('lock')">
-                Lock Computer Now
-            </button>
-            <button class="btn btn-shutdown" onclick="confirmAndPerform('shutdown')">
-                Shutdown Computer
-            </button>
-        </div>
-        
-        <div class="action-group">
-            <div class="action-title">💬 Send Message</div>
-            <input type="text" id="message-text" placeholder="Type your message here...">
-            <button class="btn btn-message" onclick="sendMessage()">
-                Send Message
-            </button>
-        </div>
-        
-        <div class="action-group">
-            <div class="action-title">⏱️ Set Time Limit</div>
-            <div>Quick limits:</div>
-            <div style="text-align: center;">
-                <span class="quick-limit" onclick="setQuickLimit(30)">30 min</span>
-                <span class="quick-limit" onclick="setQuickLimit(60)">1 hour</span>
-                <span class="quick-limit" onclick="setQuickLimit(120)">2 hours</span>
-                <span class="quick-limit" onclick="setQuickLimit(180)">3 hours</span>
+
+        <section class="summary-grid" aria-label="Device status summary">
+            <div class="summary-item">
+                <span class="summary-label">Connection</span>
+                <div class="summary-value"><strong>Client Status:</strong> {{ pc_info.get('client_status', 'Offline') }}</div>
             </div>
-            <input type="number" id="limit-minutes" placeholder="Or enter minutes...">
-            <button class="btn btn-limit" onclick="setLimit()">
-                Set Time Limit
-            </button>
+            <div class="summary-item">
+                <span class="summary-label">Monitoring</span>
+                <div class="summary-value">{{ pc_info.get('monitored_user_status', 'No monitored user active') }}</div>
+            </div>
+            <div class="summary-item">
+                <span class="summary-label">Today usage</span>
+                <div class="summary-value">{{ pc_info.get('today_usage', '0m') }}</div>
+            </div>
+            <div class="summary-item">
+                <span class="summary-label">Daily limit</span>
+                <div class="summary-value">
+                    {% if pc_info.get('usage_limit') is not none %}
+                    {{ pc_info.usage_limit }} minutes per monitored user
+                    {% else %}Not set{% endif %}
+                </div>
+            </div>
+        </section>
+
+        <div id="status-message" class="status-message" role="status" aria-live="polite"></div>
+
+        <div class="content-grid">
+            <div class="column-stack">
+                <section class="panel">
+                    <div class="panel-header">
+                        <div>
+                            <h2>Monitored users</h2>
+                            <p><strong>Monitored Users:</strong> {% if pc_info.get('monitored_users') %}{{ pc_info.monitored_users|join(', ') }}{% else %}Not set{% endif %}</p>
+                        </div>
+                        <svg class="icon icon-lg muted" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#users"></use></svg>
+                    </div>
+
+                    <div id="monitored-users-form">
+                        <div class="checkbox-grid">
+                {% for user in pc_info.get('monitored_user_candidates', []) %}
+                            <label class="checkbox-option">
+                                <input type="checkbox" name="monitored-user" value="{{ user }}" {% if user in pc_info.get('monitored_users', []) %}checked{% endif %}>
+                                <span>{{ user }}</span>
+                            </label>
+                {% endfor %}
+                        </div>
+                {% if not pc_info.get('monitored_user_candidates') %}
+                        <p class="muted">Waiting for the client to report local users.</p>
+                {% endif %}
+                        <div class="input-row">
+                            <div class="field">
+                                <label for="extra-monitored-users">Additional users</label>
+                                <input type="text" id="extra-monitored-users" placeholder="Comma separated">
+                            </div>
+                            <button class="button button-primary" onclick="saveMonitoredUsers()">Save users</button>
+                        </div>
+                    </div>
+                </section>
+
+                {% if pc_info.get('account_usage_rows') %}
+                <section class="panel">
+                    <div class="panel-header">
+                        <div>
+                            <h2>Account Usage</h2>
+                            <p>Today across reported Windows or macOS sessions.</p>
+                        </div>
+                        <svg class="icon icon-lg muted" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#clock"></use></svg>
+                    </div>
+                    <div class="usage-table-wrap">
+                        <table class="usage-table">
+                            <thead><tr><th>User</th><th>Status</th><th>Today</th><th>Remaining</th></tr></thead>
+                            <tbody>
+                                {% for row in pc_info.account_usage_rows %}
+                                <tr><td>{{ row.username }}</td><td>{{ row.status }}</td><td>{{ row.today_usage }}</td><td>{{ row.time_remaining }}</td></tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+                {% endif %}
+
+                <section class="panel">
+                    <div class="panel-header">
+                        <div>
+                            <h2>Daily limit</h2>
+                            <p><strong>Daily Limit Rule:</strong> {% if pc_info.get('usage_limit') is not none %}{{ pc_info.usage_limit }} minutes per monitored user ({{ (pc_info.usage_limit / 60)|round(1) }} hours){% else %}Not set{% endif %}</p>
+                        </div>
+                        {% if pc_info.get('usage_limit') is not none %}<button class="button button-small button-danger-quiet" onclick="clearLimit('usage')">Clear</button>{% endif %}
+                    </div>
+                    <div class="quick-options" aria-label="Quick daily limits">
+                        <button class="quick-option" onclick="setQuickLimit(30)">30 min</button>
+                        <button class="quick-option" onclick="setQuickLimit(60)">1 hour</button>
+                        <button class="quick-option" onclick="setQuickLimit(120)">2 hours</button>
+                        <button class="quick-option" onclick="setQuickLimit(180)">3 hours</button>
+                    </div>
+                    <div class="input-row">
+                        <div class="field">
+                            <label for="limit-minutes">Minutes per day</label>
+                            <input type="number" id="limit-minutes" min="1" placeholder="Enter minutes">
+                        </div>
+                        <button class="button button-primary" onclick="setLimit()">Set limit</button>
+                    </div>
+                </section>
+
+                <section class="panel">
+                    <div class="panel-header">
+                        <div>
+                            <h2>Bedtime</h2>
+                            <p><strong>Scheduled Locks:</strong> {% if pc_info.get('lock_times') %}{{ pc_info.lock_times|join(', ') }}{% else %}Not set{% endif %}</p>
+                        </div>
+                        {% if pc_info.get('lock_times') %}<button class="button button-small button-danger-quiet" onclick="clearLimit('locks')">Clear</button>{% endif %}
+                    </div>
+                    <div class="input-row">
+                        <div class="field">
+                            <label for="lock-time">Lock time</label>
+                            <input type="time" id="lock-time" value="21:00">
+                        </div>
+                        <button class="button button-primary" onclick="setLockTime()">Add bedtime</button>
+                    </div>
+                    {% if pc_info.get('usage_limit') is not none or pc_info.get('lock_times') %}
+                    <div class="section-actions" style="margin-top: 16px;">
+                        <button class="button button-small button-danger-quiet" onclick="clearLimit('all')">
+                            <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#trash"></use></svg>
+                            Clear All Limits
+                        </button>
+                    </div>
+                    {% endif %}
+                </section>
+            </div>
+
+            <aside class="column-stack">
+                <section class="panel">
+                    <div class="panel-header">
+                        <div>
+                            <h2>Quick actions</h2>
+                            <p>Immediate commands for this device.</p>
+                        </div>
+                        <svg class="icon icon-lg muted" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#lock"></use></svg>
+                    </div>
+
+                    {% if pc_info.locked %}
+                    <div class="locked-banner">This computer is currently locked.</div>
+                    <button class="button button-primary button-block" onclick="showUnlockOptions()">
+                        <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#unlock"></use></svg>
+                        Unlock Computer
+                    </button>
+                    <div id="unlock-options" class="unlock-options">
+                        <div class="unlock-grid">
+                            <button class="unlock-choice" onclick="temporaryUnlockMinutes(30)">30 min</button>
+                            <button class="unlock-choice" onclick="temporaryUnlockMinutes(60)">1 hour</button>
+                            <button class="unlock-choice" onclick="temporaryUnlockMinutes(120)">2 hours</button>
+                            <button class="unlock-choice" onclick="temporaryUnlockMinutes(180)">3 hours</button>
+                            <button class="unlock-choice" onclick="temporaryUnlockUntil('bedtime')">Until bedtime</button>
+                            <button class="unlock-choice" onclick="temporaryUnlockUntil('end_of_day')">All day</button>
+                        </div>
+                    </div>
+                    <div class="action-divider"></div>
+                    {% endif %}
+
+                    {% if pc_info.get('temporary_unlock') %}
+                    <div class="setting-row">
+                        <div><div class="setting-name">Temporary Unlock</div><div class="field-help">{{ pc_info.temporary_unlock }}</div></div>
+                        <button class="button button-small button-danger-quiet" onclick="performAction('cancel_temporary_unlock')">Cancel Temporary Unlock</button>
+                    </div>
+                    {% endif %}
+
+                    <div class="action-stack">
+                        <button class="button button-primary button-block" onclick="performAction('lock')">
+                            <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#lock"></use></svg>
+                            Lock now
+                        </button>
+                        <div class="field" style="margin-top: 6px;">
+                            <label for="message-text">Send message</label>
+                            <input type="text" id="message-text" placeholder="Message shown on the device">
+                        </div>
+                        <button class="button button-block" onclick="sendMessage()">
+                            <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#message"></use></svg>
+                            Send message
+                        </button>
+                    </div>
+                </section>
+
+                <section class="panel panel-danger">
+                    <div class="panel-header">
+                        <div>
+                            <h2 class="text-danger">Shutdown</h2>
+                            <p>Power off this computer immediately.</p>
+                        </div>
+                        <svg class="icon icon-lg text-danger" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#power"></use></svg>
+                    </div>
+                    <button class="button button-danger button-block" onclick="confirmAndPerform('shutdown')">Shutdown computer</button>
+                </section>
+            </aside>
         </div>
-        
-        <div class="action-group">
-            <div class="action-title">🕐 Set Lock Time</div>
-            <input type="time" id="lock-time" value="21:00">
-            <button class="btn btn-limit" onclick="setLockTime()">
-                Set Bedtime Lock
-            </button>
-        </div>
-    </div>
+    </main>
     
     <script>
         setTimeout(function() { location.reload(); }, 30000);
