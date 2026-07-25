@@ -196,6 +196,10 @@ function Set-KidPCMonitorInitialPolicy {
             $policy.PSObject.Properties.Remove("monitored_users")
         }
         $policy | Add-Member -NotePropertyName "monitored_users" -NotePropertyValue @($ChildUser)
+        if ($policy.PSObject.Properties.Name -contains "monitor_all_users") {
+            $policy.PSObject.Properties.Remove("monitor_all_users")
+        }
+        $policy | Add-Member -NotePropertyName "monitor_all_users" -NotePropertyValue $false
         if ($policy.PSObject.Properties.Name -contains "warning_minutes") {
             $policy.PSObject.Properties.Remove("warning_minutes")
         }
@@ -209,6 +213,7 @@ function Set-KidPCMonitorInitialPolicy {
             daily_limit_minutes = $null
             bedtime_windows = @()
             monitored_users = @($ChildUser)
+            monitor_all_users = $false
             exempt_users = @()
             warning_minutes = @(10)
             temporary_extensions = @{}
@@ -221,8 +226,6 @@ function Set-KidPCMonitorInitialPolicy {
 }
 
 function Test-KidPCMonitorChildConnectivity {
-    param([string]$ParentHost)
-
     $service = Get-Service -Name "KidPCMonitorService" -ErrorAction SilentlyContinue
     if (-not $service) {
         throw "KidPCMonitorService was not installed."
@@ -236,31 +239,7 @@ function Test-KidPCMonitorChildConnectivity {
         throw "KidPCMonitorService is not running after installation."
     }
 
-    $listener = Get-NetTCPConnection -LocalPort 9999 -State Listen -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if (-not $listener) {
-        throw "KidPCMonitorService is running, but LocalPort 9999 is not listening."
-    }
-
-    $firewallRule = Get-NetFirewallRule -DisplayName "Kid PC Monitor Agent" -ErrorAction SilentlyContinue |
-        Where-Object { $_.Enabled -eq "True" -and $_.Direction -eq "Inbound" -and $_.Action -eq "Allow" } |
-        Select-Object -First 1
-    if (-not $firewallRule) {
-        throw "Windows Firewall rule 'Kid PC Monitor Agent' is missing or disabled."
-    }
-
-    $portFilter = $firewallRule | Get-NetFirewallPortFilter
-    if (-not ($portFilter | Where-Object { $_.LocalPort -eq "9999" })) {
-        throw "Windows Firewall rule exists, but does not allow LocalPort 9999."
-    }
-
-    $addressFilter = $firewallRule | Get-NetFirewallAddressFilter
-    $remoteAddresses = @($addressFilter.RemoteAddress)
-    if ($ParentHost -and $remoteAddresses -notcontains "Any" -and $remoteAddresses -notcontains $ParentHost) {
-        throw "Windows Firewall rule exists, but RemoteAddress is '$($remoteAddresses -join ',')', not '$ParentHost'."
-    }
-
-    Write-Host "Child service is running, LocalPort 9999 is listening, and firewall allows parent host $ParentHost."
+    Write-Host "Child service is running and will poll the parent server for commands."
 }
 
 function Install-KidPCMonitorChild {
@@ -287,8 +266,6 @@ function Install-KidPCMonitorChild {
         $ParentUrl = "http://$ParentUrl"
     }
     $ParentUrl = $ParentUrl.TrimEnd("/")
-    $parentUri = [Uri]$ParentUrl
-    $parentHost = $parentUri.Host
 
     $python = Get-KidPCMonitorPython
     $pythonw = Get-KidPCMonitorPythonw $python
@@ -312,20 +289,22 @@ function Install-KidPCMonitorChild {
 
     Write-Host "Installing child-side Windows service..."
     Invoke-KidPCMonitorNativeCommand -FailureMessage "Child service installer failed." -Command {
-        & $python (Join-Path $repoDir.FullName "scripts\install_service.py") --parent-ip $parentHost --uninstall-token $PairingToken --pythonw $pythonw
+        & $python (Join-Path $repoDir.FullName "scripts\install_service.py") --parent-url $ParentUrl --uninstall-token $PairingToken --pythonw $pythonw
     }
-    Test-KidPCMonitorChildConnectivity -ParentHost $parentHost
+    Test-KidPCMonitorChildConnectivity
 
     $selectedChildUser = Get-KidPCMonitorChildUser -RequestedChildUser $ChildUser
     if ($selectedChildUser) {
         Write-Host "Monitoring Windows user: $selectedChildUser"
         Set-KidPCMonitorInitialPolicy -ChildUser $selectedChildUser
     } else {
-        Write-Host "No specific child user detected; service will monitor all non-exempt users."
+        Write-Host "No child user selected; no user will be monitored until configured."
     }
 
     $secretPath = "C:\ProgramData\KidPCMonitor\agent.secret"
+    $deviceIdPath = "C:\ProgramData\KidPCMonitor\device.id"
     $secret = (Get-Content $secretPath -Raw).Trim()
+    $deviceId = (Get-Content $deviceIdPath -Raw).Trim()
     $childIp = $null
     $ipConfig = Get-NetIPConfiguration |
         Where-Object { $_.IPv4DefaultGateway -and $_.IPv4Address } |
@@ -336,6 +315,7 @@ function Install-KidPCMonitorChild {
 
     $body = @{
         token = $PairingToken
+        device_id = $deviceId
         hostname = $env:COMPUTERNAME
         secret = $secret
         monitored_users = @()

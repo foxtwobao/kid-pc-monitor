@@ -1,15 +1,21 @@
-from flask import Flask, render_template_string, request, jsonify, redirect, url_for
+from flask import Flask, Response, render_template_string, request, jsonify, redirect, url_for
+from io import BytesIO
 import json
 import os
+from pathlib import Path
 import socket
 import threading
-import ipaddress
 import time
+import uuid
+import zipfile
+import hashlib
+import hmac
 from datetime import datetime
 
-from src.agent_auth import sign_message
+from src.agent_auth import NonceStore, sign_message, verify_message
 from src.policy import Policy
 from src.state_store import atomic_write_json
+from src.version import AGENT_VERSION
 
 app = Flask(__name__)
 
@@ -23,7 +29,31 @@ DESIRED_POLICIES_FILE = os.environ.get("KID_PC_DESIRED_POLICIES_FILE", "desired_
 DEVICE_SECRETS_FILE = os.environ.get("KID_PC_DEVICE_SECRETS_FILE", "device_secrets.json")
 DEVICE_PROFILES_FILE = os.environ.get("KID_PC_DEVICE_PROFILES_FILE", "device_profiles.json")
 PAIRING_TOKEN_FILE = os.environ.get("KID_PC_PAIRING_TOKEN_FILE", "pairing.token")
+AGENT_COMMANDS_FILE = os.environ.get("KID_PC_AGENT_COMMANDS_FILE", "agent_commands.json")
 RAW_BASE = os.environ.get("KID_PC_RAW_BASE", "https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main")
+AGENT_COMMANDS = {}
+AGENT_STATUSES = {}
+AGENT_POLL_NONCES = NonceStore()
+AGENT_GATEWAY_LOCK = threading.RLock()
+AGENT_OFFLINE_SECONDS = 45
+AGENT_PACKAGE_CACHE = {}
+
+
+@app.before_request
+def require_panel_authentication():
+    if request.path == "/api/pair" or request.path.startswith("/api/agent/"):
+        return None
+    password = os.environ.get("KID_PC_PANEL_PASSWORD")
+    if not password:
+        return None
+    auth = request.authorization
+    if auth and auth.username == "admin" and hmac.compare_digest(auth.password or "", password):
+        return None
+    return Response(
+        "Authentication required",
+        401,
+        {"WWW-Authenticate": 'Basic realm="Kid PC Monitor"'},
+    )
 
 # Custom PC names (optional) - Add your kids' PC names here
 CUSTOM_PC_NAMES = {
@@ -68,7 +98,9 @@ def load_device_secrets(secrets_file=None):
 
 
 def save_device_secret(ip, secret, secrets_file=None):
-    ipaddress.ip_address(ip)
+    device_id = str(ip).strip()
+    if not device_id:
+        raise ValueError("device id is required")
     secret_value = str(secret).strip().lower()
     if len(secret_value) != 64:
         raise ValueError("device secret must be 64 hex characters")
@@ -78,7 +110,7 @@ def save_device_secret(ip, secret, secrets_file=None):
         raise ValueError("device secret must be 64 hex characters") from exc
     path = secrets_file or os.environ.get("KID_PC_DEVICE_SECRETS_FILE", DEVICE_SECRETS_FILE)
     secrets_map = load_device_secrets(path)
-    secrets_map[str(ip)] = secret_value
+    secrets_map[device_id] = secret_value
     atomic_write_json(path, secrets_map)
     return secrets_map
 
@@ -95,17 +127,42 @@ def load_device_profiles(profiles_file=None):
     return data if isinstance(data, dict) else {}
 
 
-def save_device_profile(ip, hostname, monitored_users, profiles_file=None):
-    ipaddress.ip_address(ip)
+def save_device_profile(ip, hostname, monitored_users, profiles_file=None, platform=None, last_ip=None):
+    device_id = str(ip).strip()
+    if not device_id:
+        raise ValueError("device id is required")
     users = [str(user).strip() for user in monitored_users if str(user).strip()]
     path = profiles_file or os.environ.get("KID_PC_DEVICE_PROFILES_FILE", DEVICE_PROFILES_FILE)
     profiles = load_device_profiles(path)
-    profiles[str(ip)] = {
+    profile = {
+        "device_id": device_id,
         "hostname": str(hostname or f"PC at {ip}"),
         "monitored_users": users,
         "paired_at": datetime.now().isoformat(),
     }
+    if platform:
+        profile["platform"] = str(platform)
+    if last_ip:
+        profile["last_ip"] = str(last_ip)
+    profiles[device_id] = profile
     atomic_write_json(path, profiles)
+    return profiles
+
+
+def update_device_profile_runtime(device_id, last_ip, agent_version, profiles_file=None):
+    path = profiles_file or os.environ.get("KID_PC_DEVICE_PROFILES_FILE", DEVICE_PROFILES_FILE)
+    profiles = load_device_profiles(path)
+    profile = profiles.get(str(device_id))
+    if not isinstance(profile, dict):
+        return profiles
+    changed = False
+    for key, value in (("last_ip", last_ip), ("agent_version", agent_version)):
+        if value and profile.get(key) != value:
+            profile[key] = str(value)
+            changed = True
+    if changed:
+        profiles[str(device_id)] = profile
+        atomic_write_json(path, profiles)
     return profiles
 
 
@@ -145,6 +202,7 @@ def default_policy_for_device(ip):
             for user in profile.get("monitored_users", [])
             if str(user).strip()
         ],
+        "monitor_all_users": False,
         "exempt_users": [],
         "warning_minutes": [10],
         "temporary_extensions": {},
@@ -181,6 +239,7 @@ def update_desired_policy(ip, body, current_status=None, desired_file=None, now_
         policy["bedtime_windows"] = []
     elif command == "set_monitored_users":
         policy["monitored_users"] = clean_user_list(body.get("monitored_users", []))
+        policy["monitor_all_users"] = False
     elif command == "apply_policy":
         policy = dict(body["policy"])
     else:
@@ -215,6 +274,12 @@ def ensure_paired_devices_visible():
         )
         if not entry.get("hostname") or entry.get("hostname", "").startswith("PC at "):
             entry["hostname"] = str(profile.get("hostname") or f"PC at {ip}")
+        if profile.get("platform"):
+            entry["platform"] = str(profile["platform"])
+        if profile.get("last_ip"):
+            entry["last_ip"] = str(profile["last_ip"])
+        if profile.get("agent_version"):
+            entry["agent_version"] = str(profile["agent_version"])
         entry["pending_sync"] = str(ip) in PENDING_COMMANDS
         profile_users = [
             str(user).strip()
@@ -225,7 +290,7 @@ def ensure_paired_devices_visible():
         if desired_policy:
             entry["usage_limit"] = desired_policy.get("daily_limit_minutes")
             entry["lock_times"] = [window["start"] for window in desired_policy.get("bedtime_windows", [])]
-            entry["monitored_users"] = desired_policy.get("monitored_users") or profile_users
+            entry["monitored_users"] = list(desired_policy.get("monitored_users", []))
         else:
             entry["monitored_users"] = profile_users
     return discovered_pcs
@@ -253,6 +318,10 @@ def powershell_single_quote(value):
     return str(value).replace("'", "''")
 
 
+def shell_single_quote(value):
+    return "'" + str(value).replace("'", "'\"'\"'") + "'"
+
+
 def child_install_command(parent_url):
     parent = str(parent_url).rstrip("/")
     token = current_pairing_token()
@@ -262,6 +331,16 @@ def child_install_command(parent_url):
         f'"iex (irm \'{powershell_single_quote(script_url)}\'); '
         f"Install-KidPCMonitorChild -ParentUrl '{powershell_single_quote(parent)}' "
         f"-PairingToken '{powershell_single_quote(token)}'\""
+    )
+
+
+def mac_child_install_command(parent_url):
+    parent = str(parent_url).rstrip("/")
+    token = current_pairing_token()
+    script_url = f"{RAW_BASE}/scripts/install_child_macos.sh"
+    return (
+        f"curl -fsSL {shell_single_quote(script_url)} | sudo /bin/bash -s -- "
+        f"--parent-url {shell_single_quote(parent)} --pairing-token {shell_single_quote(token)}"
     )
 
 
@@ -373,44 +452,164 @@ def start_pending_sync_thread(interval_seconds=30):
     return thread
 
 
+def load_agent_commands(commands_file=None):
+    path = os.fspath(commands_file or os.environ.get("KID_PC_AGENT_COMMANDS_FILE", AGENT_COMMANDS_FILE))
+    if not os.path.exists(path):
+        AGENT_COMMANDS.clear()
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    AGENT_COMMANDS.clear()
+    AGENT_COMMANDS.update(data if isinstance(data, dict) else {})
+    return AGENT_COMMANDS
+
+
+def save_agent_commands(commands_file=None):
+    atomic_write_json(
+        commands_file or os.environ.get("KID_PC_AGENT_COMMANDS_FILE", AGENT_COMMANDS_FILE),
+        AGENT_COMMANDS,
+    )
+
+
+def command_expiry_seconds(body):
+    if body.get("command") == "apply_policy":
+        return None
+    if body.get("command") == "message":
+        return 60 * 60
+    return 10 * 60
+
+
+def queue_agent_command(device_id, body, commands_file=None):
+    identifier = str(device_id)
+    now = int(time.time())
+    command = {
+        "id": uuid.uuid4().hex,
+        "body": dict(body),
+        "created_at": now,
+    }
+    expiry_seconds = command_expiry_seconds(body)
+    if expiry_seconds is not None:
+        command["expires_at"] = now + expiry_seconds
+    with AGENT_GATEWAY_LOCK:
+        load_agent_commands(commands_file)
+        queue = list(AGENT_COMMANDS.get(identifier, []))
+        if body.get("command") == "apply_policy":
+            queue = [item for item in queue if item.get("body", {}).get("command") != "apply_policy"]
+        queue.append(command)
+        AGENT_COMMANDS[identifier] = queue
+        save_agent_commands(commands_file)
+    return command
+
+
+def complete_agent_commands(device_id, results, commands_file=None):
+    completed_ids = {str(result.get("command_id")) for result in results if result.get("command_id")}
+    if not completed_ids:
+        return
+    identifier = str(device_id)
+    with AGENT_GATEWAY_LOCK:
+        load_agent_commands(commands_file)
+        remaining = [
+            command
+            for command in AGENT_COMMANDS.get(identifier, [])
+            if str(command.get("id")) not in completed_ids
+        ]
+        if remaining:
+            AGENT_COMMANDS[identifier] = remaining
+        else:
+            AGENT_COMMANDS.pop(identifier, None)
+        save_agent_commands(commands_file)
+
+
+def next_agent_command(device_id, commands_file=None):
+    identifier = str(device_id)
+    now = int(time.time())
+    with AGENT_GATEWAY_LOCK:
+        load_agent_commands(commands_file)
+        original_queue = list(AGENT_COMMANDS.get(identifier, []))
+        queue = [
+            command
+            for command in original_queue
+            if not command.get("expires_at") or int(command["expires_at"]) > now
+        ]
+        if queue != original_queue:
+            if queue:
+                AGENT_COMMANDS[identifier] = queue
+            else:
+                AGENT_COMMANDS.pop(identifier, None)
+            save_agent_commands(commands_file)
+        return queue[0] if queue else None
+
+
+def ensure_desired_policy_command(device_id, status, commands_file=None):
+    load_desired_policies()
+    desired = DESIRED_POLICIES.get(str(device_id))
+    if not desired:
+        return None
+    reported_policy = status.get("policy") if isinstance(status.get("policy"), dict) else {}
+    reported_version = int(status.get("policy_version") or reported_policy.get("policy_version") or 0)
+    if reported_version >= int(desired.get("policy_version", 0)):
+        return None
+    load_agent_commands(commands_file)
+    for command in AGENT_COMMANDS.get(str(device_id), []):
+        body = command.get("body", {})
+        if body.get("command") == "apply_policy" and body.get("policy", {}).get("policy_version") == desired.get("policy_version"):
+            return command
+    return queue_agent_command(
+        device_id,
+        {"command": "apply_policy", "policy": desired},
+        commands_file=commands_file,
+    )
+
+
+def agent_package() -> tuple[bytes, str]:
+    cached = AGENT_PACKAGE_CACHE.get(AGENT_VERSION)
+    if cached:
+        return cached
+    root = Path(__file__).resolve().parents[1]
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for directory in (root / "src", root / "scripts"):
+            for path in directory.rglob("*"):
+                if not path.is_file() or "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}:
+                    continue
+                archive.write(path, path.relative_to(root).as_posix())
+        archive.write(root / "requirements.txt", "requirements.txt")
+    package = output.getvalue()
+    cached = (package, hashlib.sha256(package).hexdigest())
+    AGENT_PACKAGE_CACHE[AGENT_VERSION] = cached
+    return cached
+
+
 load_pending_commands()
 load_desired_policies()
+load_agent_commands()
 
 
 def send_signed_body(host, body, port=9999):
-    secret_hex = device_secret_for_host(host)
-    if not secret_hex:
+    if not device_secret_for_host(host):
         return False, "No device secret configured"
-    try:
-        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        client.settimeout(5)
-        client.connect((host, port))
-        envelope = build_signed_command(body, secret_hex)
-        client.send((json.dumps(envelope) + "\n").encode("utf-8"))
-        response = client.recv(4096).decode()
-        client.close()
-        return True, response
-    except Exception as e:
-        return False, str(e)
+    command = queue_agent_command(host, body)
+    return True, f"Command queued ({command['id']}); waiting for device poll"
 
 
 def query_status(ip, port=9999):
-    success, response = send_signed_body(ip, {"command": "status"}, port=port)
-    if not success:
+    runtime = AGENT_STATUSES.get(str(ip))
+    if not runtime:
         return None
-    try:
-        payload = json.loads(response)
-    except json.JSONDecodeError:
+    if time.time() - float(runtime.get("seen_at", 0)) > AGENT_OFFLINE_SECONDS:
         return None
-    if not payload.get("success"):
-        return None
-    return payload.get("body", {})
+    return runtime.get("status")
 
 
 def time_remaining_from_status(status):
     policy = status.get("policy")
     if not policy or policy.get("daily_limit_minutes") is None:
         return "No limits set"
+    if not policy_has_monitoring(policy):
+        return "No monitored users"
     used_seconds = today_usage_seconds_from_status(status)
     remaining_minutes = remaining_minutes_for_display(policy["daily_limit_minutes"], used_seconds)
     return format_remaining_minutes(remaining_minutes)
@@ -496,6 +695,26 @@ def _name_matches(configured, actual):
     return bool(_username_variants(configured) & _username_variants(actual))
 
 
+def policy_has_monitoring(policy):
+    if "monitored_users" not in policy and "monitor_all_users" not in policy:
+        return True
+    return bool(policy.get("monitor_all_users") or policy.get("monitored_users"))
+
+
+def status_user_is_monitored(status, username):
+    if not status or not username:
+        return False
+    policy = status.get("policy") or {}
+    exempt_users = policy.get("exempt_users") or []
+    if any(_name_matches(exempt_user, username) for exempt_user in exempt_users):
+        return False
+    if "monitored_users" not in policy and "monitor_all_users" not in policy:
+        return True
+    if policy.get("monitor_all_users"):
+        return True
+    return any(_name_matches(monitored_user, username) for monitored_user in policy.get("monitored_users") or [])
+
+
 def _usage_seconds_for_display_user(usage, username):
     return sum(
         int(seconds)
@@ -516,21 +735,28 @@ def today_usage_seconds_from_status(status, fallback_monitored_users=None):
     state = status.get("state", {}) if status else {}
     usage = state.get("usage_seconds_by_user", {})
     policy = status.get("policy") or {} if status else {}
-    monitored_users = [
-        str(user).strip()
-        for user in (policy.get("monitored_users") or fallback_monitored_users or [])
-        if str(user).strip()
-    ]
+    legacy_monitoring = "monitored_users" not in policy and "monitor_all_users" not in policy
+    source_users = policy.get("monitored_users", fallback_monitored_users or [])
+    monitored_users = [str(user).strip() for user in source_users if str(user).strip()]
+    if policy.get("monitor_all_users"):
+        exempt_users = policy.get("exempt_users") or []
+        return sum(
+            int(seconds)
+            for username, seconds in usage.items()
+            if not any(_name_matches(exempt_user, username) for exempt_user in exempt_users)
+        )
     if monitored_users:
         return sum(
             int(seconds)
             for username, seconds in usage.items()
             if any(_name_matches(monitored, username) for monitored in monitored_users)
         )
-    current_user = status.get("current_user") if status else None
-    if current_user and current_user in usage:
-        return int(usage[current_user])
-    return sum(int(seconds) for seconds in usage.values())
+    if legacy_monitoring:
+        current_user = status.get("current_user") if status else None
+        if current_user and current_user in usage:
+            return int(usage[current_user])
+        return sum(int(seconds) for seconds in usage.values())
+    return 0
 
 
 def today_usage_from_status(status, fallback_monitored_users=None):
@@ -543,17 +769,12 @@ def account_usage_rows_from_status(status, fallback_users=None):
     policy = status.get("policy") or {}
     state = status.get("state", {})
     usage = state.get("usage_seconds_by_user") or {}
-    monitored_users = monitored_users_from_status(status)
     current_user = status.get("current_user")
     daily_limit = policy.get("daily_limit_minutes")
     rows = []
     for username in account_row_candidates_from_status(status, fallback_users):
         is_active = bool(current_user and _name_matches(username, current_user))
-        is_monitored = (
-            any(_name_matches(monitored_user, username) for monitored_user in monitored_users)
-            if monitored_users
-            else True
-        )
+        is_monitored = status_user_is_monitored(status, username)
         used_seconds = _usage_seconds_for_display_user(usage, username)
         if is_active and is_monitored:
             status_label = "Active, monitored"
@@ -591,10 +812,7 @@ def monitored_users_from_status(status):
 def current_user_is_monitored(status):
     if not status or not status.get("current_user"):
         return False
-    monitored_users = monitored_users_from_status(status)
-    if not monitored_users:
-        return True
-    return any(_name_matches(monitored_user, status["current_user"]) for monitored_user in monitored_users)
+    return status_user_is_monitored(status, status["current_user"])
 
 
 def client_status_from_status(status):
@@ -622,7 +840,7 @@ def apply_desired_policy_to_pc_info(ip, pc_info):
         return pc_info
     pc_info["usage_limit"] = policy.get("daily_limit_minutes")
     pc_info["lock_times"] = [window["start"] for window in policy.get("bedtime_windows", [])]
-    pc_info["monitored_users"] = policy.get("monitored_users") or pc_info.get("monitored_users", [])
+    pc_info["monitored_users"] = list(policy.get("monitored_users", []))
     pc_info["monitored_user_candidates"] = clean_user_list(pc_info.get("monitored_users", []))
     pc_info["account_usage_rows"] = []
     pc_info["time_remaining"] = None
@@ -659,8 +877,8 @@ def apply_status_to_pc_info(pc_info, status, ip=None):
         pc_info["current_user"] = current_user
     else:
         pc_info.pop("current_user", None)
-    if policy.get("monitored_users"):
-        pc_info["monitored_users"] = policy.get("monitored_users")
+    if "monitored_users" in policy:
+        pc_info["monitored_users"] = list(policy.get("monitored_users") or [])
     pc_info["monitored_user_candidates"] = monitored_user_candidates_from_status(
         status,
         pc_info.get("monitored_users", []),
@@ -723,60 +941,9 @@ def get_time_remaining(ip, port=9999):
     return time_remaining_from_status(status) if status else None
 
 def scan_for_servers(port=9999):
-    """Scan the local network for PCs running the control server"""
-    global discovered_pcs, last_scan_time
-    local_ip = get_local_ip()
-    network = ipaddress.ip_network(f"{local_ip}/24", strict=False)
-    discovered_pcs = {}
-    
-    def check_host(ip):
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(0.5)
-            result = s.connect_ex((str(ip), port))
-            s.close()
-            if result == 0:
-                # Try to get hostname from the PC directly
-                hostname = CUSTOM_PC_NAMES.get(str(ip), None)
-                if not hostname:
-                    try:
-                        # First try to get name from the control server
-                        s2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                        s2.settimeout(1)
-                        s2.connect((str(ip), port))
-                        s2.send(b"GET_NAME")
-                        hostname = s2.recv(1024).decode().strip()
-                        s2.close()
-                        if not hostname:
-                            raise Exception("Empty name")
-                    except:
-                        try:
-                            # Fallback to system hostname resolution
-                            hostname = socket.gethostbyaddr(str(ip))[0]
-                            hostname = hostname.split('.')[0].upper()
-                        except:
-                            hostname = f"PC at {ip}"
-                
-                sync_pending_command(str(ip))
-                discovered_pcs[str(ip)] = {
-                    'hostname': hostname,
-                    'status': 'online',
-                    'locked': False,  # Will update in separate check
-                    'last_seen': datetime.now(),
-                    'pending_sync': str(ip) in PENDING_COMMANDS,
-                }
-        except:
-            pass
-    
-    threads = []
-    for ip in network.hosts():
-        t = threading.Thread(target=check_host, args=(ip,))
-        t.start()
-        threads.append(t)
-    
-    for t in threads:
-        t.join()
-    
+    """Refresh devices registered through client-initiated polling."""
+    global last_scan_time
+    ensure_paired_devices_visible()
     last_scan_time = datetime.now()
     return discovered_pcs
 
@@ -816,7 +983,8 @@ def index():
     return render_template_string(INDEX_TEMPLATE,
                                   pcs=discovered_pcs,
                                   last_scan=last_scan_time,
-                                  child_install_command=child_install_command(request.url_root))
+                                  child_install_command=child_install_command(request.url_root),
+                                  mac_child_install_command=mac_child_install_command(request.url_root))
 
 @app.route('/scan')
 def scan():
@@ -846,9 +1014,6 @@ def action():
     
     if action_type == 'lock':
         success, response = send_command(ip, "LOCK")
-        # Update our local status immediately
-        if success and ip in discovered_pcs:
-            discovered_pcs[ip]['locked'] = True
     elif action_type == 'shutdown':
         success, response = send_command(ip, "SHUTDOWN")
     elif action_type == 'message':
@@ -897,8 +1062,6 @@ def action():
             success, response = False, "Temporary unlock requires a duration"
         if body is not None:
             success, response = send_signed_body(ip, body)
-            if success and ip in discovered_pcs:
-                discovered_pcs[ip]['locked'] = False
     elif action_type == 'cancel_temporary_unlock':
         success, response = send_signed_body(ip, {"command": "cancel_temporary_unlock"})
     elif action_type == 'clear_all':
@@ -907,8 +1070,6 @@ def action():
             {"command": "clear_all"},
             current_status=query_status(ip),
         )
-        if success and ip in discovered_pcs:
-            discovered_pcs[ip]['locked'] = False
     else:
         success, response = False, "Unknown action"
 
@@ -926,27 +1087,109 @@ def pair_child():
     if not expected_token or data.get("token") != expected_token:
         return jsonify({"success": False, "error": "invalid pairing token"}), 403
 
-    ip = str(data.get("ip") or request.remote_addr or "").strip()
+    last_ip = str(data.get("ip") or request.remote_addr or "").strip()
+    device_id = str(data.get("device_id") or last_ip).strip()
     secret = str(data.get("secret") or "").strip()
-    hostname = str(data.get("hostname") or f"PC at {ip}").strip()
+    hostname = str(data.get("hostname") or f"Device {device_id}").strip()
+    platform = str(data.get("platform") or "windows").strip().lower()
     monitored_users = data.get("monitored_users") or []
     if isinstance(monitored_users, str):
         monitored_users = [monitored_users]
     try:
-        save_device_secret(ip, secret)
-        save_device_profile(ip, hostname, monitored_users)
+        save_device_secret(device_id, secret)
+        save_device_profile(
+            device_id,
+            hostname,
+            monitored_users,
+            platform=platform,
+            last_ip=last_ip,
+        )
     except ValueError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
 
-    discovered_pcs[ip] = {
-        "hostname": hostname or f"PC at {ip}",
+    discovered_pcs[device_id] = {
+        "hostname": hostname or f"Device {device_id}",
         "status": "online",
         "locked": False,
         "last_seen": datetime.now(),
-        "pending_sync": ip in PENDING_COMMANDS,
+        "pending_sync": device_id in PENDING_COMMANDS,
         "monitored_users": [str(user).strip() for user in monitored_users if str(user).strip()],
+        "platform": platform,
+        "last_ip": last_ip,
     }
-    return jsonify({"success": True, "ip": ip, "hostname": hostname, "monitored_users": monitored_users})
+    return jsonify({
+        "success": True,
+        "ip": last_ip,
+        "device_id": device_id,
+        "hostname": hostname,
+        "monitored_users": monitored_users,
+        "platform": platform,
+    })
+
+
+@app.route('/api/agent/poll', methods=['POST'])
+def agent_poll():
+    envelope = request.get_json(silent=True) or {}
+    untrusted_body = envelope.get("body") if isinstance(envelope, dict) else None
+    device_id = str((untrusted_body or {}).get("device_id") or "").strip()
+    secret_hex = device_secret_for_host(device_id)
+    if not device_id or not secret_hex:
+        return jsonify({"success": False, "error": "unknown device"}), 403
+    secret = bytes.fromhex(secret_hex)
+    try:
+        body = verify_message(envelope, secret, now=None, nonce_store=AGENT_POLL_NONCES)
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 403
+
+    status = body.get("status") if isinstance(body.get("status"), dict) else {}
+    agent_version = str(body.get("agent_version") or "0.0.0")
+    last_ip = str(request.remote_addr or "")
+    AGENT_STATUSES[device_id] = {
+        "status": status,
+        "seen_at": time.time(),
+        "agent_version": agent_version,
+        "last_ip": last_ip,
+    }
+    profiles = update_device_profile_runtime(device_id, last_ip, agent_version)
+    profile = profiles.get(device_id, {}) if isinstance(profiles.get(device_id), dict) else {}
+    entry = discovered_pcs.setdefault(device_id, {})
+    entry.update({
+        "hostname": profile.get("hostname") or f"Device {device_id}",
+        "platform": profile.get("platform"),
+        "last_ip": last_ip,
+        "agent_version": agent_version,
+        "last_seen": datetime.now(),
+        "status": "online",
+    })
+    complete_agent_commands(device_id, body.get("results") or [])
+    ensure_desired_policy_command(device_id, status)
+    command = next_agent_command(device_id)
+    update = None
+    if agent_version != AGENT_VERSION:
+        _package, package_sha256 = agent_package()
+        public_base = os.environ.get("KID_PC_PUBLIC_URL", request.url_root).rstrip("/")
+        update = {
+            "version": AGENT_VERSION,
+            "url": f"{public_base}/api/agent/package/{AGENT_VERSION}",
+            "sha256": package_sha256,
+        }
+    response_body = {"command": command, "update": update, "poll_after_seconds": 5}
+    return jsonify(sign_message(response_body, secret))
+
+
+@app.route('/api/agent/package/<version>', methods=['GET'])
+def agent_package_download(version):
+    if version != AGENT_VERSION:
+        return jsonify({"success": False, "error": "unknown agent version"}), 404
+    package, package_sha256 = agent_package()
+    return Response(
+        package,
+        mimetype="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="kid-pc-monitor-agent-{AGENT_VERSION}.zip"',
+            "X-Content-SHA256": package_sha256,
+        },
+    )
 
 # HTML Templates
 INDEX_TEMPLATE = '''
@@ -1076,8 +1319,8 @@ INDEX_TEMPLATE = '''
         setTimeout(function() {
             location.reload();
         }, 30000);
-        function copyChildInstallCommand() {
-            const command = document.getElementById('child-install-command');
+        function copyInstallCommand(elementId) {
+            const command = document.getElementById(elementId);
             command.select();
             command.setSelectionRange(0, command.value.length);
             navigator.clipboard.writeText(command.value).catch(function() {
@@ -1093,19 +1336,34 @@ INDEX_TEMPLATE = '''
         <div class="install-panel">
             <h2>Child Windows install command</h2>
             <textarea id="child-install-command" class="install-command" readonly>{{ child_install_command }}</textarea>
-            <button type="button" class="copy-btn" onclick="copyChildInstallCommand()">Copy command</button>
+            <button type="button" class="copy-btn" onclick="copyInstallCommand('child-install-command')">Copy Windows command</button>
+        </div>
+
+        <div class="install-panel">
+            <h2>Child macOS install command</h2>
+            <textarea id="mac-child-install-command" class="install-command" readonly>{{ mac_child_install_command }}</textarea>
+            <button type="button" class="copy-btn" onclick="copyInstallCommand('mac-child-install-command')">Copy macOS command</button>
         </div>
         
         <button onclick="location.href='/scan'" class="scan-btn">
-            🔍 Scan for PCs
+            Refresh devices
         </button>
         
         {% if pcs %}
-            <h2>Available PCs:</h2>
+            <h2>Available devices:</h2>
             {% for ip, info in pcs.items() %}
             <div class="pc-card" onclick="location.href='/control/{{ ip }}'">
                 <div class="pc-name">💻 {{ info.hostname }}</div>
-                <div class="pc-ip">{{ ip }}</div>
+                <div class="pc-ip">Device: {{ ip }}</div>
+                {% if info.get('last_ip') %}
+                <div class="pc-ip">Last IP: {{ info.last_ip }}</div>
+                {% endif %}
+                {% if info.get('platform') %}
+                <div class="pc-ip">Platform: {{ info.platform }}</div>
+                {% endif %}
+                {% if info.get('agent_version') %}
+                <div class="pc-ip">Agent: {{ info.agent_version }}</div>
+                {% endif %}
                 <div class="pc-ip">👥 Monitored Users:
                     {% if info.get('monitored_users') %}
                     {{ info.monitored_users|join(', ') }}
@@ -1132,7 +1390,7 @@ INDEX_TEMPLATE = '''
             {% endfor %}
         {% else %}
             <p style="text-align: center; color: #666;">
-                No PCs found. Click "Scan for PCs" to search.
+                No devices have connected yet.
             </p>
         {% endif %}
         

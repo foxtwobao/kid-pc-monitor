@@ -12,7 +12,7 @@ From the development machine:
 - WinRM `5985/5986` is closed.
 - SSH `22` is closed.
 - SMB `445` is closed.
-- Agent `9999` is closed before installation.
+- No inbound agent port is required.
 - ICMP ping may be blocked; this is not a blocker.
 
 ## Prerequisites
@@ -39,7 +39,7 @@ New-NetFirewallRule -DisplayName "WinRM 5985" -Direction Inbound -Protocol TCP -
 After this, from the development machine:
 
 ```bash
-for p in 3389 5985 5986 22 445 135 9999; do timeout 2 bash -c "</dev/tcp/192.168.10.251/$p" >/dev/null 2>&1 && echo "$p open" || echo "$p closed"; done
+for p in 3389 5985 5986 22 445 135; do timeout 2 bash -c "</dev/tcp/192.168.10.251/$p" >/dev/null 2>&1 && echo "$p open" || echo "$p closed"; done
 ```
 
 Expected before agent install: `3389 open` and `5985 open`.
@@ -51,7 +51,8 @@ python --version
 whoami
 net user
 sc.exe query KidPCMonitorService
-netsh advfirewall firewall show rule name="Kid PC Monitor Agent"
+Get-Content C:\ProgramData\KidPCMonitor\server.url
+Get-Content C:\ProgramData\KidPCMonitor\device.id
 ```
 
 ## Install
@@ -61,31 +62,26 @@ Copy or clone the repository onto the Windows machine, then run from an elevated
 ```powershell
 cd C:\Users\hulei\kid-pc-monitor
 python -m pip install -r requirements.txt
-python scripts\install_service.py --parent-ip 192.168.10.10 --uninstall-token "<temporary-token>"
+python scripts\install_service.py --parent-url https://parent.example.com --uninstall-token "<temporary-token>"
 sc.exe query KidPCMonitorService
-netsh advfirewall firewall show rule name="Kid PC Monitor Agent"
 Get-ItemProperty -Path "HKLM:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "KidPCMonitorHelper"
 ```
 
 Expected:
 
 - `KidPCMonitorService` exists and is running.
-- Firewall rule allows TCP `9999`, scoped to the parent IP when supplied.
+- The old `Kid PC Monitor Agent` inbound firewall rule is absent.
 - HKLM Run entry exists for `KidPCMonitorHelper`.
 - `C:\ProgramData\KidPCMonitor\agent.secret` exists.
+- `server.url` contains the public parent URL and `device.id` is stable.
 
-## Parent Panel Secret Setup
+## Pairing
 
-Read `C:\ProgramData\KidPCMonitor\agent.secret` on the child PC as administrator. On the parent machine, start the web panel with a JSON secret map:
-
-```bash
-export KID_PC_DEVICE_SECRETS='{"192.168.10.251":"<hex-secret>"}'
-python -m src.web_panel
-```
+Use the one-line child installer shown by the parent panel. It registers the stable device ID and secret automatically.
 
 ## Offline Enforcement Test
 
-1. From the parent panel, apply a one-minute daily limit to `192.168.10.251`.
+1. From the parent panel, apply a one-minute daily limit to the paired device ID.
 2. Confirm the child service acknowledges the policy version.
 3. Disable network on the child PC.
 4. Wait for the warning and lock behavior.

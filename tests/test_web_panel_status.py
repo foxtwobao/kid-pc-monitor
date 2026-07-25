@@ -2,6 +2,7 @@ from src.web_panel import (
     DEVICE_SECRETS,
     PENDING_COMMANDS,
     child_install_command,
+    mac_child_install_command,
     command_body_from_legacy,
     configured_device_secrets,
     current_user_from_status,
@@ -107,6 +108,16 @@ def test_child_install_command_uses_parent_url_and_pairing_token(monkeypatch):
     assert "Install-KidPCMonitorChild" in command
     assert "-ParentUrl 'http://192.168.10.38:5000'" in command
     assert "-PairingToken 'pair-me'" in command
+
+
+def test_mac_child_install_command_uses_parent_url_and_pairing_token(monkeypatch):
+    monkeypatch.setenv("KID_PC_PAIRING_TOKEN", "pair-me")
+
+    command = mac_child_install_command("http://192.168.10.38:5000")
+
+    assert "install_child_macos.sh" in command
+    assert "--parent-url 'http://192.168.10.38:5000'" in command
+    assert "--pairing-token 'pair-me'" in command
 
 
 def test_current_user_from_status_reads_signed_status_body():
@@ -230,6 +241,18 @@ def test_client_status_marks_active_unmonitored_user():
     }
 
     assert client_status_from_status(status) == "Active (not monitored)"
+
+
+def test_empty_monitored_users_marks_current_user_unmonitored():
+    status = {
+        "policy": {"daily_limit_minutes": 60, "bedtime_windows": [], "monitored_users": []},
+        "state": {"usage_seconds_by_user": {"kid": 30 * 60}},
+        "current_user": "kid",
+    }
+
+    assert client_status_from_status(status) == "Active (not monitored)"
+    assert time_remaining_from_status(status) == "No monitored users"
+    assert today_usage_from_status(status) == "0m"
 
 
 def test_apply_status_sets_current_user_monitoring_flag():

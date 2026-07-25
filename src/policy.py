@@ -38,6 +38,7 @@ class Policy:
     daily_limit_minutes: int | None
     bedtime_windows: list[BedtimeWindow] = field(default_factory=list)
     monitored_users: list[str] = field(default_factory=list)
+    monitor_all_users: bool = False
     exempt_users: list[str] = field(default_factory=list)
     warning_minutes: list[int] = field(default_factory=lambda: [10])
     temporary_extensions: dict[str, int] = field(default_factory=dict)
@@ -54,6 +55,8 @@ class Policy:
         overlap = set(self.monitored_users) & set(self.exempt_users)
         if overlap:
             raise PolicyValidationError("The same user cannot be monitored and exempt")
+        if self.monitor_all_users and self.monitored_users:
+            raise PolicyValidationError("monitor_all_users cannot be combined with monitored_users")
         for warning in self.warning_minutes:
             if warning < 1:
                 raise PolicyValidationError("warning_minutes must be positive")
@@ -77,6 +80,7 @@ class Policy:
             daily_limit_minutes=data.get("daily_limit_minutes"),
             bedtime_windows=[BedtimeWindow(**item) for item in data.get("bedtime_windows", [])],
             monitored_users=list(data.get("monitored_users", [])),
+            monitor_all_users=bool(data.get("monitor_all_users", False)),
             exempt_users=list(data.get("exempt_users", [])),
             warning_minutes=list(data.get("warning_minutes", [10])),
             temporary_extensions=dict(data.get("temporary_extensions", {})),

@@ -30,6 +30,10 @@ pc_control_state.json
 *.log
 config_local.py
 pending_commands.json
+agent_commands.json
+desired_policies.json
+device_profiles.json
+device_secrets.json
 
 # Local implementation worktrees
 .worktrees/

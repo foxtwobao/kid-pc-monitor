@@ -173,6 +173,60 @@ def test_exempt_user_is_not_locked():
     assert decision.reason is None
 
 
+def test_empty_monitored_users_does_not_monitor_other_users():
+    policy = Policy(
+        device_id="kid-pc-1",
+        policy_version=1,
+        daily_limit_minutes=1,
+        bedtime_windows=[BedtimeWindow(start="21:00", end="07:00")],
+        monitored_users=[],
+        exempt_users=["parent"],
+        warning_minutes=[15, 5, 1],
+        temporary_extensions={},
+        parent_panel_allowed_ips=[],
+        updated_at="2026-06-27T00:00:00+00:00",
+    )
+
+    decision = evaluate_policy(
+        policy=policy,
+        state=make_state(seconds=9999),
+        username="kid",
+        now=datetime(2026, 6, 27, 22, 0, tzinfo=timezone.utc),
+    )
+
+    assert decision == EnforcementDecision(False, None, None)
+    assert remaining_daily_limit_minutes(policy, make_state(seconds=9999), "kid") is None
+
+
+def test_monitor_all_users_is_explicit_and_respects_exemptions():
+    policy = Policy(
+        device_id="kid-pc-1",
+        policy_version=1,
+        daily_limit_minutes=1,
+        bedtime_windows=[],
+        monitored_users=[],
+        monitor_all_users=True,
+        exempt_users=["parent"],
+        warning_minutes=[15, 5, 1],
+        temporary_extensions={},
+        parent_panel_allowed_ips=[],
+        updated_at="2026-06-27T00:00:00+00:00",
+    )
+
+    assert evaluate_policy(
+        policy=policy,
+        state=make_state(seconds=9999),
+        username="kid",
+        now=datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+    ).should_lock is True
+    assert evaluate_policy(
+        policy=policy,
+        state=make_state(seconds=9999),
+        username="parent",
+        now=datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+    ).should_lock is False
+
+
 def test_monitored_user_matches_windows_domain_qualified_name():
     decision = evaluate_policy(
         policy=make_policy(limit=60),
@@ -487,6 +541,50 @@ def test_service_core_can_request_shutdown(tmp_path):
     assert response == {"shutdown_requested": True, "seconds": 30}
     assert shutdown_calls == [30]
     assert events == [("shutdown.requested", {"seconds": 30})]
+
+
+def test_service_core_does_not_broadcast_lock_without_monitored_users(tmp_path):
+    sent_messages = []
+    locked_sessions = []
+    policy = make_policy(limit=60).to_dict()
+    policy["monitored_users"] = []
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(__import__("json").dumps(policy), encoding="utf-8")
+    core = KidServiceCore(
+        policy_path=policy_path,
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "parent",
+        now_provider=lambda: datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+        helper_sender=sent_messages.append,
+        session_locker=lambda users: locked_sessions.append(users),
+    )
+
+    response = core.handle_lock({"reason": "manual"})
+
+    assert response == {"lock_requested": False, "reason": "manual"}
+    assert sent_messages == []
+    assert locked_sessions == []
+    assert core.state.active_lock_reason is None
+
+
+def test_service_core_does_not_broadcast_message_without_monitored_users(tmp_path):
+    sent_messages = []
+    policy = make_policy(limit=60).to_dict()
+    policy["monitored_users"] = []
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(__import__("json").dumps(policy), encoding="utf-8")
+    core = KidServiceCore(
+        policy_path=policy_path,
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "parent",
+        now_provider=lambda: datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc),
+        helper_sender=sent_messages.append,
+    )
+
+    response = core.handle_message({"message": "Dinner"})
+
+    assert response == {"message_sent": False}
+    assert sent_messages == []
 
 
 def test_service_core_status_reports_current_user(tmp_path):

@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 from typing import Callable
 
-from src.enforcement import evaluate_policy, remaining_daily_limit_minutes
+from src.enforcement import evaluate_policy, remaining_daily_limit_minutes, user_is_monitored
 from src.policy import BedtimeWindow, Policy
 from src.state_store import AgentState, StateStore, atomic_write_json
 
@@ -61,6 +61,7 @@ class KidServiceCore:
             daily_limit_minutes=None,
             bedtime_windows=[],
             monitored_users=[],
+            monitor_all_users=False,
             exempt_users=[],
             warning_minutes=[10],
             temporary_extensions={},
@@ -77,9 +78,15 @@ class KidServiceCore:
         return Policy.from_dict(data)
 
     def lock_targets(self, policy: Policy | None, username: str) -> list[str]:
-        if policy and policy.monitored_users:
-            return policy.monitored_users
-        return [username] if username else []
+        if policy is None:
+            return [username] if username else []
+        if policy.monitor_all_users:
+            return [username] if username and user_is_monitored(policy, username) else []
+        return list(policy.monitored_users)
+
+    @staticmethod
+    def policy_has_targets(policy: Policy | None) -> bool:
+        return policy is None or policy.monitor_all_users or bool(policy.monitored_users)
 
     def replace_state(self, **changes) -> None:
         data = self.state.to_dict()
@@ -104,6 +111,11 @@ class KidServiceCore:
         self.send_remaining_if_changed(policy, username)
         decision = evaluate_policy(policy, self.state, username, now)
         if decision.should_lock:
+            if decision.reason == "manual" and not self.policy_has_targets(policy):
+                self.helper_clearer()
+                self.replace_state(active_lock_reason=None, last_policy_version=policy.policy_version)
+                self.state_store.save(self.state)
+                return
             target_users = self.lock_targets(policy, username) if decision.reason == "manual" else [username]
             self.request_lock(decision.reason or "unknown", target_users)
             if self.state.active_lock_reason != decision.reason:
@@ -151,7 +163,9 @@ class KidServiceCore:
         usage[username] = usage.get(username, 0) + elapsed_seconds
         self.replace_state(usage_seconds_by_user=usage)
 
-    def request_lock(self, reason: str, users: list[str] | None = None) -> None:
+    def request_lock(self, reason: str, users: list[str] | None = None) -> bool:
+        if users is not None and not users:
+            return False
         target_users = users or []
         message = {"type": "lock", "reason": reason}
         if target_users:
@@ -161,6 +175,7 @@ class KidServiceCore:
             self.session_locker(target_users)
         except Exception as exc:
             self.event_logger("lock.session_locker_failed", {"error": str(exc)})
+        return True
 
     def handle_status(self, _body: dict) -> dict:
         policy = self.load_policy()
@@ -177,7 +192,11 @@ class KidServiceCore:
 
     def accept_policy(self, policy: Policy) -> dict:
         self.save_policy(policy)
-        self.replace_state(last_policy_version=policy.policy_version)
+        changes = {"last_policy_version": policy.policy_version}
+        if not self.policy_has_targets(policy) and self.state.active_lock_reason == "manual":
+            self.helper_clearer()
+            changes["active_lock_reason"] = None
+        self.replace_state(**changes)
         self.state_store.save(self.state)
         self.event_logger("policy.accepted", {"version": policy.policy_version})
         return {"accepted_policy_version": policy.policy_version}
@@ -261,7 +280,10 @@ class KidServiceCore:
 
     def handle_lock(self, body: dict) -> dict:
         reason = body.get("reason", "manual")
-        self.request_lock(reason, self.lock_targets(self.load_policy(), self.username_provider()))
+        policy = self.load_policy()
+        if not self.policy_has_targets(policy):
+            return {"lock_requested": False, "reason": reason}
+        self.request_lock(reason, self.lock_targets(policy, self.username_provider()))
         self.replace_state(active_lock_reason=reason, temporary_unlock_until=None)
         self.state_store.save(self.state)
         self.event_logger("lock.requested", {"reason": reason})
@@ -269,7 +291,12 @@ class KidServiceCore:
 
     def handle_message(self, body: dict) -> dict:
         text = str(body.get("message", ""))
-        users = self.lock_targets(self.load_policy(), self.username_provider())
+        policy = self.load_policy()
+        if not self.policy_has_targets(policy):
+            return {"message_sent": False}
+        users = self.lock_targets(policy, self.username_provider())
+        if not users:
+            return {"message_sent": False}
         message = {"type": "message", "text": text}
         if users:
             message["users"] = users

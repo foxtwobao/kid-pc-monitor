@@ -4,6 +4,7 @@ from src.windows_hardening import (
     SERVICE_NAME,
     acl_script,
     firewall_script,
+    remove_firewall_script,
     service_recovery_command,
 )
 
@@ -33,3 +34,10 @@ def test_service_recovery_command_restarts_service():
 
     assert command[:3] == ["sc.exe", "failure", SERVICE_NAME]
     assert "restart/60000/restart/60000/restart/60000" in command
+
+
+def test_remove_firewall_script_removes_current_and_legacy_rules():
+    script = remove_firewall_script()
+
+    assert 'Kid PC Monitor Agent' in script
+    assert 'Kid PC Monitor (agent)' in script

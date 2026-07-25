@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -14,13 +15,15 @@ if __package__ in (None, ""):
 
 from src.windows_hardening import (
     DATA_DIR,
+    DEVICE_ID_PATH,
     PROGRAM_DIR,
     SECRET_PATH,
+    SERVER_URL_PATH,
     SERVICE_NAME,
     UNINSTALL_HASH_PATH,
     apply_acls,
-    configure_firewall,
     configure_service_recovery,
+    remove_agent_firewall_rule,
     register_helper_run_key,
 )
 
@@ -67,7 +70,10 @@ def wait_for_service_stopped(timeout_seconds: int = 30) -> None:
 def stop_helper_processes() -> None:
     script = rf"""
 Get-CimInstance Win32_Process |
-    Where-Object {{ $_.CommandLine -like "*KidPCMonitor*helper.py*" }} |
+    Where-Object {{
+        $_.CommandLine -like "*KidPCMonitor*helper.py*" -or
+        $_.CommandLine -like "*pc_control.py*"
+    }} |
     ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}
 """
     subprocess.run(
@@ -81,6 +87,15 @@ def stop_existing_runtime() -> None:
         subprocess.run(["sc.exe", "stop", SERVICE_NAME], check=False, capture_output=True, text=True)
         wait_for_service_stopped()
     stop_helper_processes()
+
+
+def remove_legacy_scheduled_task() -> None:
+    subprocess.run(
+        ["schtasks.exe", "/Delete", "/TN", "KidPCMonitor", "/F"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
 
 
 def copy_agent_files() -> None:
@@ -100,6 +115,12 @@ def copy_agent_files() -> None:
 def write_secret() -> None:
     if not SECRET_PATH.exists():
         SECRET_PATH.write_text(secrets.token_hex(32), encoding="utf-8")
+
+
+def write_agent_config(parent_url: str) -> None:
+    if not DEVICE_ID_PATH.exists():
+        DEVICE_ID_PATH.write_text(uuid.uuid4().hex, encoding="utf-8")
+    SERVER_URL_PATH.write_text(parent_url.rstrip("/"), encoding="utf-8")
 
 
 def write_uninstall_hash(token: str) -> None:
@@ -123,17 +144,23 @@ def install_service() -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--parent-url")
     parser.add_argument("--parent-ip", default=None)
     parser.add_argument("--uninstall-token", required=True)
     parser.add_argument("--pythonw", default=None)
     args = parser.parse_args()
+    parent_url = args.parent_url or (f"http://{args.parent_ip}:5000" if args.parent_ip else None)
+    if not parent_url:
+        parser.error("--parent-url is required")
     ensure_pywin32_available()
     stop_existing_runtime()
+    remove_legacy_scheduled_task()
     copy_agent_files()
     write_secret()
+    write_agent_config(parent_url)
     write_uninstall_hash(args.uninstall_token)
     apply_acls()
-    configure_firewall(args.parent_ip)
+    remove_agent_firewall_rule()
     register_helper_run_key(args.pythonw or default_pythonw())
     install_service()
     print("Kid PC Monitor service installed.")

@@ -76,3 +76,59 @@ def test_uninstall_script_runs_help_from_archived_tree(tmp_path):
 
     assert result.returncode == 0
     assert "--token" in result.stdout
+
+
+def test_macos_agent_script_runs_help_from_installed_src_tree(tmp_path):
+    src_dir = copy_src_tree(tmp_path)
+
+    result = subprocess.run(
+        [sys.executable, str(src_dir / "macos_agent.py"), "--help"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0
+
+
+def test_macos_helper_script_runs_help_from_installed_src_tree(tmp_path):
+    src_dir = copy_src_tree(tmp_path)
+
+    result = subprocess.run(
+        [sys.executable, str(src_dir / "macos_helper.py"), "--help"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0
+
+
+def test_macos_install_scripts_run_help_from_archived_tree(tmp_path):
+    shutil.copytree("src", tmp_path / "src")
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    shutil.copy2("scripts/install_macos_service.py", scripts_dir / "install_macos_service.py")
+    shutil.copy2("scripts/uninstall_macos_service.py", scripts_dir / "uninstall_macos_service.py")
+
+    install_result = subprocess.run(
+        [sys.executable, str(scripts_dir / "install_macos_service.py"), "--help"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    uninstall_result = subprocess.run(
+        [sys.executable, str(scripts_dir / "uninstall_macos_service.py"), "--help"],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert install_result.returncode == 0
+    assert "--parent-url" in install_result.stdout
+    assert uninstall_result.returncode == 0
+    assert "--token" in uninstall_result.stdout

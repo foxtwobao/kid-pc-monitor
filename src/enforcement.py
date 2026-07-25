@@ -43,13 +43,13 @@ def _name_matches(configured: str, actual_variants: set[str]) -> bool:
     return configured_name in actual_variants or configured_name.lower() in actual_variants
 
 
-def _user_is_monitored(policy: Policy, username: str) -> bool:
+def user_is_monitored(policy: Policy, username: str) -> bool:
     variants = _username_variants(username)
-    if policy.monitored_users:
-        return any(_name_matches(user, variants) for user in policy.monitored_users)
-    if policy.exempt_users:
-        return not any(_name_matches(user, variants) for user in policy.exempt_users)
-    return True
+    if any(_name_matches(user, variants) for user in policy.exempt_users):
+        return False
+    if policy.monitor_all_users:
+        return True
+    return any(_name_matches(user, variants) for user in policy.monitored_users)
 
 
 def _usage_seconds_for_user(state: AgentState, username: str) -> int:
@@ -73,7 +73,7 @@ def _has_active_temporary_unlock(state: AgentState, now: datetime) -> bool:
 
 
 def remaining_daily_limit_minutes(policy: Policy, state: AgentState, username: str) -> int | None:
-    if policy.daily_limit_minutes is None or not _user_is_monitored(policy, username):
+    if policy.daily_limit_minutes is None or not user_is_monitored(policy, username):
         return None
     used_seconds = _usage_seconds_for_user(state, username)
     remaining_seconds = policy.daily_limit_minutes * 60 - used_seconds
@@ -94,7 +94,7 @@ def evaluate_policy(
     if _has_active_temporary_unlock(state, now):
         return EnforcementDecision(False, None, None)
 
-    if not _user_is_monitored(policy, username):
+    if not user_is_monitored(policy, username):
         return EnforcementDecision(False, None, None)
 
     now_time = now.time().replace(tzinfo=None)

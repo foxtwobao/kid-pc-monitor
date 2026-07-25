@@ -2,9 +2,9 @@
 
 DIY parental control system for parents who code. If you know what 'pip install' means, this is for you!
 
-![Python](https://img.shields.io/badge/python-3.7+-blue.svg)
+![Python](https://img.shields.io/badge/python-3.10+-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
-![Kids PC](https://img.shields.io/badge/kids_PC-Windows-lightgrey.svg)
+![Kids PC](https://img.shields.io/badge/kids_PC-Windows%20%7C%20macOS-lightgrey.svg)
 ![Web panel](https://img.shields.io/badge/web_panel-Windows%20%7C%20Linux%20%7C%20macOS-green.svg)
 
 ## 🎯 Features
@@ -14,10 +14,11 @@ DIY parental control system for parents who code. If you know what 'pip install'
 - **⏰ Scheduled bedtime locks** - Automatically lock at set times
 - **⏱️ Daily usage limits** - Set maximum screen time
 - **💬 Send messages** - Display warnings or reminders
-- **🏠 Auto-discovery** - Finds all PCs on your network
+- **Outbound agent connection** - Child devices poll the parent domain; no inbound child port is required
+- **Silent agent updates** - Signed update manifests and SHA-256 verified packages
 - **⏰ Grace period warnings** - 15, 5, and 1-minute warnings before locks
 - **💾 Persistent settings** - Limits survive PC restarts
-- **👤 User-specific restrictions** - Monitor only specific Windows accounts
+- **👤 User-specific restrictions** - Monitor specific Windows or macOS accounts
 - **📊 Real-time status** - See current limits and time remaining
 
 ## 📸 Screenshots
@@ -36,11 +37,31 @@ On the parent/server machine:
 curl -fsSL https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_parent.sh | bash
 ```
 
-Then copy the child install command printed by that terminal and run it from an Administrator PowerShell on each child Windows PC.
+Do not expose the Flask port directly without HTTPS. Put it behind a reverse
+proxy and preserve the generated panel authentication.
+
+For a public deployment, set the externally reachable HTTPS URL before running
+the installer:
+
+```bash
+export KID_PC_PUBLIC_URL=https://parent.example.com
+curl -fsSL https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_parent.sh | bash
+```
+
+Then open the web panel and copy the matching Windows or macOS child install command.
 
 The parent installer starts the web panel in the background and exits. On Linux with systemd user services, it also enables autostart.
 
-The child installer lists local Windows users so you can choose the child account to monitor, then pairs with the parent panel and registers its secret. You do not need to copy `agent.secret` by hand. To skip the prompt, append `-ChildUser "kid-user-name"` to the printed child command.
+It also generates a Basic Auth password for the human-facing panel and prints
+the `admin` login. Agent pairing and polling endpoints use separate token/HMAC
+authentication.
+
+The child installer lists local users so you can choose the child account to monitor, then pairs with the parent panel and registers its secret. You do not need to copy `agent.secret` by hand. Windows supports `-ChildUser "kid-user-name"`; macOS supports `--child-user "kid-user-name"`.
+
+On macOS, administrator accounts are automatically added to `exempt_users` and
+cannot be selected as the monitored child account. The child should use a
+standard macOS account. An empty `monitored_users` list disables user
+monitoring; it does not mean "monitor everyone."
 
 Full Chinese deployment guide: [docs/DEPLOYMENT.zh-CN.md](docs/DEPLOYMENT.zh-CN.md).
 
@@ -49,9 +70,9 @@ Full Chinese deployment guide: [docs/DEPLOYMENT.zh-CN.md](docs/DEPLOYMENT.zh-CN.
 The one-line installer handles the common path, but you'll still need to:
 - Install Python
 - Use a terminal / command prompt
-- Understand IP addresses
-- Open firewall ports where needed (Windows on kid PCs; on Linux parents, e.g. `ufw` or your distro's firewall)
-- On kid PCs: install the hardened Windows service (the installer does this)
+- Understand domains, HTTPS, and reverse proxies when exposing the panel publicly
+- Open the web-panel port on the parent server when it is not behind a reverse proxy
+- On kid computers: install the hardened Windows service or macOS launchd jobs
 
 If these terms scare you, consider commercial alternatives like:
 - Qustodio
@@ -59,11 +80,18 @@ If these terms scare you, consider commercial alternatives like:
 - Windows Family Safety
 
 ### Prerequisites
-- **Kid PCs:** Windows 10/11 (the monitoring agent uses Windows APIs)
-- **Parent / admin machine:** Windows, Linux, or macOS with Python 3.7+ (runs the Flask web panel only)
-- **Network:** Kid PCs must accept inbound TCP **9999** from the machine running the web panel (usually the same LAN; cross-subnet works if routed and allowed by firewalls). The web panel listens on TCP **5000** for your browser or phone.
+- **Kid computers:** Windows 10/11 or macOS with Python 3.10+
+- **Parent / admin machine:** Windows, Linux, or macOS with Python 3.10+
+- **Network:** Child devices only need outbound HTTP(S) access to the configured parent URL. The parent panel listens on TCP **5000** by default; production deployments should place it behind an HTTPS domain.
 
-Auto-discovery scans the `/24` subnet containing the parent machine's primary IPv4 address (see `scan_for_servers` in `src/web_panel.py`). If discovery misses a PC, you can still use it once the agent is reachable at its IP.
+Each child receives a persistent device ID during installation. IP changes do not change its identity or pending command queue.
+
+Agents poll every 5 seconds. Command requests and server responses are HMAC
+signed. When the server advertises a newer `AGENT_VERSION`, the child verifies
+the signed manifest and package SHA-256, swaps the installed code, and lets the
+Windows service manager or macOS launchd restart it. Upgrading from an older
+inbound-TCP release requires one manual reinstall; later releases update
+silently.
 
 ### Installation
 
@@ -80,17 +108,30 @@ cd kid-pc-monitor
 
 # Run installer as administrator
 python -m pip install -r requirements.txt
-python scripts\install_service.py --parent-ip <PARENT_PC_IP> --uninstall-token "<keep-this-token-private>"
+python scripts\install_service.py --parent-url https://parent.example.com --uninstall-token "<keep-this-token-private>"
 ```
 
 > The service installer copies the agent to `C:\Program Files\KidPCMonitor`,
 > stores policy/state/secrets under `C:\ProgramData\KidPCMonitor`, creates the
-> `KidPCMonitorService` Windows service, configures restart recovery, scopes the
-> Windows firewall to the parent IP when supplied, and registers the per-user
-> helper.
+> `KidPCMonitorService` Windows service, configures restart recovery, removes
+> the old inbound agent firewall rule, and registers the per-user helper.
 
 > Save the uninstall token somewhere private. It is required by
 > `scripts\uninstall_service.py`.
+
+**macOS child:** Use the macOS command shown on the web panel. It installs a
+root LaunchDaemon for enforcement and a per-login LaunchAgent for warnings and
+messages. Python 3.10+ must already be installed from python.org or Homebrew.
+
+The installed files are stored under:
+
+```text
+/Library/Application Support/KidPCMonitor
+/Library/LaunchDaemons/com.kidpcmonitor.agent.plist
+/Library/LaunchAgents/com.kidpcmonitor.helper.plist
+```
+
+The macOS agent makes outbound requests only; no macOS inbound firewall rule is required.
 
 2. **On your PC (Windows or macOS; for Linux, see the Linux parent steps below):**
 
@@ -207,13 +248,17 @@ CUSTOM_PC_NAMES = {
 ```
 
 ### User-Specific Monitoring
-The service policy supports `monitored_users` and `exempt_users`. An empty `monitored_users` list means all non-exempt users are monitored.
+The service policy supports `monitored_users`, `monitor_all_users`, and
+`exempt_users`. An empty `monitored_users` list means no users are monitored.
+Monitoring every non-exempt account requires explicit
+`"monitor_all_users": true`.
 
 Example policy fragment:
 
 ```json
 {
   "monitored_users": ["Tommy", "Sarah"],
+  "monitor_all_users": false,
   "exempt_users": []
 }
 ```
@@ -231,29 +276,23 @@ This means restrictions **survive PC restarts** - kids can't bypass by rebooting
 
 ## 🔧 Troubleshooting
 
-### Verify the agent is listening (port 9999)
-> **The agent only starts after the kid logs in.** It runs inside the kid's
-> desktop session, so right after installation — while you're still signed in as
-> the admin — it is **not** running yet, and that's expected. Log in as the
-> **kid's** account first (or, if that account is already signed in, run
-> `schtasks /run /tn "KidPCMonitor"`).
-
-Once logged in as the kid, confirm the agent is listening:
+### Verify the Windows agent is polling
 
 ```cmd
-netstat -an | findstr 9999
+sc.exe query KidPCMonitorService
+type C:\ProgramData\KidPCMonitor\server.url
+type C:\ProgramData\KidPCMonitor\device.id
 ```
 
-You should see a line like `TCP    0.0.0.0:9999    0.0.0.0:0    LISTENING`. If
-nothing shows up, check `KidPCMonitorService` on the child PC.
+The service should be running and `server.url` should contain the public parent URL.
 
-### "PC shows as Unknown"
-- Add custom names in configuration
-- Check Windows Firewall settings
-- Ensure PCs are on same network
+### "Device stays offline"
+- Confirm the child can open the configured parent domain
+- Confirm the reverse proxy forwards `/api/agent/*`
+- Check that the parent and child system clocks are reasonably synchronized
 
 ### "Can't connect from phone"
-- Check firewall allows port 5000 (web panel host) and port 9999 (each kid PC running the agent)
+- Check the parent firewall allows the web panel or HTTPS reverse proxy port
 - On Linux parents, ensure the host firewall allows inbound **5000/tcp** (e.g. `ufw allow 5000/tcp`)
 - Use the web panel machine's IP address, not localhost
 - Ensure `python -m src.web_panel` is running from the repo root
@@ -263,18 +302,29 @@ nothing shows up, check `KidPCMonitorService` on the child PC.
 - Confirm the parent panel has the child PC secret configured
 - Check `C:\ProgramData\KidPCMonitor\state.json` and `events.jsonl`
 
-### "Service installed but port 9999 is not listening"
+### "Service is running but the device is offline"
 - Check the Windows service: `sc.exe query KidPCMonitorService`
 - Check recent application events for Python tracebacks
 - Confirm `C:\ProgramData\KidPCMonitor\agent.secret` exists
-- Confirm Windows Firewall has the `Kid PC Monitor Agent` rule
+- Confirm `server.url` uses a URL reachable from the child
+
+On macOS:
+
+```bash
+sudo launchctl print system/com.kidpcmonitor.agent
+sudo cat '/Library/Application Support/KidPCMonitor/data/server.url'
+sudo cat '/Library/Application Support/KidPCMonitor/data/device.id'
+sudo tail -n 100 '/Library/Application Support/KidPCMonitor/data/agent.stderr.log'
+```
 
 ## 🛡️ Security Notes
 
-- Only works on local network (not internet)
+- Supports internet-hosted parent domains; use HTTPS in production
 - No passwords stored
-- Can't bypass Windows lock screen
+- Cannot bypass the operating system login password
 - Kids can close if they have admin rights
+- macOS locking currently relies on the system `CGSession` utility and must be
+  validated when upgrading to a new major macOS release
 
 ## 🤝 Contributing
 
@@ -293,7 +343,7 @@ Parents and developers welcome! Please:
 - ✅ Better resource management
 
 ### Ideas for Future Contributions
-- Linux/macOS **agent** (kid-side monitoring; the web panel already runs on Linux/macOS/Windows)
+- Linux **agent**
 - Mobile app
 - Usage statistics/reports
 - Reward system integration

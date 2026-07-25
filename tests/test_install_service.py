@@ -9,17 +9,21 @@ def test_main_stops_existing_runtime_before_copying_files(monkeypatch):
     calls = []
     monkeypatch.setattr(install_service, "ensure_pywin32_available", lambda: calls.append("pywin32"))
     monkeypatch.setattr(install_service, "stop_existing_runtime", lambda: calls.append("stop"))
+    monkeypatch.setattr(install_service, "remove_legacy_scheduled_task", lambda: calls.append("legacy-task"))
     monkeypatch.setattr(install_service, "copy_agent_files", lambda: calls.append("copy"))
     monkeypatch.setattr(install_service, "write_secret", lambda: calls.append("secret"))
+    monkeypatch.setattr(install_service, "write_agent_config", lambda _url: calls.append("config"))
     monkeypatch.setattr(install_service, "write_uninstall_hash", lambda _token: calls.append("hash"))
     monkeypatch.setattr(install_service, "apply_acls", lambda: calls.append("acl"))
-    monkeypatch.setattr(install_service, "configure_firewall", lambda _ip: calls.append("firewall"))
+    monkeypatch.setattr(install_service, "remove_agent_firewall_rule", lambda: calls.append("firewall-remove"))
     monkeypatch.setattr(install_service, "register_helper_run_key", lambda _pythonw: calls.append("helper"))
     monkeypatch.setattr(install_service, "install_service", lambda: calls.append("install"))
-    monkeypatch.setattr(install_service.sys, "argv", ["install_service.py", "--uninstall-token", "token"])
+    monkeypatch.setattr(install_service.sys, "argv", [
+        "install_service.py", "--parent-url", "https://parent.example", "--uninstall-token", "token",
+    ])
 
     assert install_service.main() == 0
-    assert calls[:3] == ["pywin32", "stop", "copy"]
+    assert calls[:4] == ["pywin32", "stop", "legacy-task", "copy"]
 
 
 def test_copy_agent_files_includes_uninstaller(tmp_path, monkeypatch):
@@ -33,18 +37,36 @@ def test_copy_agent_files_includes_uninstaller(tmp_path, monkeypatch):
     assert (tmp_path / "Program" / "requirements.txt").exists()
 
 
+def test_write_agent_config_preserves_device_id_and_updates_server_url(tmp_path, monkeypatch):
+    device_id_path = tmp_path / "device.id"
+    server_url_path = tmp_path / "server.url"
+    monkeypatch.setattr(install_service, "DEVICE_ID_PATH", device_id_path)
+    monkeypatch.setattr(install_service, "SERVER_URL_PATH", server_url_path)
+
+    install_service.write_agent_config("https://parent.example/")
+    original_device_id = device_id_path.read_text(encoding="utf-8")
+    install_service.write_agent_config("https://new-parent.example/")
+
+    assert device_id_path.read_text(encoding="utf-8") == original_device_id
+    assert server_url_path.read_text(encoding="utf-8") == "https://new-parent.example"
+
+
 def test_main_checks_pywin32_before_install(monkeypatch):
     calls = []
     monkeypatch.setattr(install_service, "ensure_pywin32_available", lambda: calls.append("pywin32"))
     monkeypatch.setattr(install_service, "stop_existing_runtime", lambda: calls.append("stop"))
+    monkeypatch.setattr(install_service, "remove_legacy_scheduled_task", lambda: calls.append("legacy-task"))
     monkeypatch.setattr(install_service, "copy_agent_files", lambda: calls.append("copy"))
     monkeypatch.setattr(install_service, "write_secret", lambda: calls.append("secret"))
+    monkeypatch.setattr(install_service, "write_agent_config", lambda _url: calls.append("config"))
     monkeypatch.setattr(install_service, "write_uninstall_hash", lambda _token: calls.append("hash"))
     monkeypatch.setattr(install_service, "apply_acls", lambda: calls.append("acl"))
-    monkeypatch.setattr(install_service, "configure_firewall", lambda _ip: calls.append("firewall"))
+    monkeypatch.setattr(install_service, "remove_agent_firewall_rule", lambda: calls.append("firewall-remove"))
     monkeypatch.setattr(install_service, "register_helper_run_key", lambda _pythonw: calls.append("helper"))
     monkeypatch.setattr(install_service, "install_service", lambda: calls.append("install"))
-    monkeypatch.setattr(install_service.sys, "argv", ["install_service.py", "--uninstall-token", "token"])
+    monkeypatch.setattr(install_service.sys, "argv", [
+        "install_service.py", "--parent-url", "https://parent.example", "--uninstall-token", "token",
+    ])
 
     assert install_service.main() == 0
     assert calls[0] == "pywin32"
@@ -91,6 +113,19 @@ def test_stop_existing_runtime_tolerates_stop_command_failure_when_service_stops
 
     assert ["sc.exe", "stop", install_service.SERVICE_NAME] in commands
     assert any(command[0] == "powershell.exe" for command in commands)
+
+
+def test_remove_legacy_scheduled_task_deletes_old_agent_task(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        install_service.subprocess,
+        "run",
+        lambda command, **kwargs: calls.append(command) or type("Result", (), {"returncode": 0})(),
+    )
+
+    install_service.remove_legacy_scheduled_task()
+
+    assert calls == [["schtasks.exe", "/Delete", "/TN", "KidPCMonitor", "/F"]]
 
 
 def test_install_service_installs_new_service_with_current_python(monkeypatch):

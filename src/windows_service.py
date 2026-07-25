@@ -8,12 +8,23 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.agent_auth import NonceStore
-from src.command_server import CommandDispatcher, build_server
+from src.agent_polling import AgentPoller, run_polling_loop
+from src.agent_update import silent_update_handler
 from src.event_log import append_event
 from src.helper_ipc import append_command, clear_command_file
 from src.kid_service import KidServiceCore
-from src.windows_hardening import EVENT_LOG_PATH, HELPER_COMMAND_PATH, POLICY_PATH, SECRET_PATH, SERVICE_NAME, STATE_PATH
+from src.windows_hardening import (
+    COMMAND_RESULTS_PATH,
+    DEVICE_ID_PATH,
+    EVENT_LOG_PATH,
+    HELPER_COMMAND_PATH,
+    POLICY_PATH,
+    PROGRAM_DIR,
+    SECRET_PATH,
+    SERVER_URL_PATH,
+    SERVICE_NAME,
+    STATE_PATH,
+)
 from src.windows_sessions import SessionActivityTracker, current_interactive_username, disconnect_active_sessions_for_users
 
 
@@ -42,6 +53,18 @@ def should_continue(stop_event, interval_seconds: int = 1) -> bool:
     return not stop_event.wait(interval_seconds)
 
 
+def build_poller(core: KidServiceCore) -> AgentPoller:
+    return AgentPoller(
+        server_url=SERVER_URL_PATH.read_text(encoding="utf-8").strip(),
+        device_id=DEVICE_ID_PATH.read_text(encoding="utf-8").strip(),
+        secret=load_secret(),
+        status_provider=lambda: core.handle_status({}),
+        handlers=core.handlers(),
+        update_handler=silent_update_handler(PROGRAM_DIR),
+        result_path=COMMAND_RESULTS_PATH,
+    )
+
+
 def extract_session_change_session_id(data) -> int | None:
     if data is None:
         return None
@@ -59,21 +82,14 @@ def run_agent(stop_event=None, session_tracker: SessionActivityTracker | None = 
     session_tracker = session_tracker or SessionActivityTracker()
     session_tracker.refresh()
     core = build_core(session_tracker=session_tracker)
-    dispatcher = CommandDispatcher(
-        secret=load_secret(),
-        nonce_store=NonceStore(),
-        handlers=core.handlers(),
+    run_polling_loop(
+        core,
+        build_poller(core),
+        refresh=session_tracker.refresh,
+        error_handler=lambda exc: append_event(EVENT_LOG_PATH, "agent.poll_failed", {"error": str(exc)}),
+        stop_event=stop_event,
+        poll_interval_seconds=5,
     )
-    server = build_server("0.0.0.0", 9999, dispatcher)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        while should_continue(stop_event):
-            session_tracker.refresh()
-            core.tick()
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 try:

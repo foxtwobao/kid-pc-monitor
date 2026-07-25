@@ -6,9 +6,16 @@ def test_parent_bootstrap_prints_child_one_liner():
 
     assert "raw.githubusercontent.com/foxtwobao/kid-pc-monitor" in script
     assert "Install-KidPCMonitorChild" in script
+    assert "install_child_macos.sh" in script
+    assert "MAC_CHILD_COMMAND" in script
     assert "PAIRING_TOKEN" in script
     assert "-m src.web_panel" in script
     assert 'export KID_PC_PANEL_PORT="$PANEL_PORT"' in script
+    assert 'export KID_PC_PUBLIC_URL="$PUBLIC_URL"' in script
+    assert 'PUBLIC_URL="${KID_PC_PUBLIC_URL:-http://${PARENT_IP}:${PANEL_PORT}}"' in script
+    assert "KID_PC_AGENT_COMMANDS_FILE" in script
+    assert "KID_PC_PANEL_PASSWORD" in script
+    assert "panel.password" in script
     assert "stop_existing_parent_panel" in script
     assert "lsof -tiTCP" in script
     assert "Stopping existing Kid PC Monitor parent panel" in script
@@ -50,9 +57,22 @@ def test_child_bootstrap_installs_service_and_pairs_with_parent():
     assert "agent.secret" in script
     assert "policy.json" in script
     assert "monitored_users" in script
+    assert "device.id" in script
+    assert "--parent-url" in script
     assert "function Test-KidPCMonitorChildConnectivity" in script
-    assert "Get-NetFirewallRule" in script
-    assert "Get-NetTCPConnection" in script
-    assert "LocalPort 9999" in script
+    assert "will poll the parent server for commands" in script
+    assert "Get-NetFirewallRule" not in script
+    assert "LocalPort 9999" not in script
     assert "/api/pair" in script
     assert "Invoke-RestMethod" in script
+
+
+def test_macos_child_bootstrap_installs_and_pairs():
+    script = Path("scripts/install_child_macos.sh").read_text(encoding="utf-8")
+
+    assert "--parent-url" in script
+    assert "--pairing-token" in script
+    assert "install_macos_service.py" in script
+    assert "python3" in script
+    assert "/opt/homebrew/bin/python3" in script
+    assert "sudo" in script

@@ -90,6 +90,11 @@ set -euo pipefail
 cd "$INSTALL_DIR"
 export KID_PC_PAIRING_TOKEN_FILE="$PAIRING_TOKEN_FILE"
 export KID_PC_DEVICE_SECRETS_FILE="$INSTALL_DIR/device_secrets.json"
+export KID_PC_DEVICE_PROFILES_FILE="$INSTALL_DIR/device_profiles.json"
+export KID_PC_AGENT_COMMANDS_FILE="$INSTALL_DIR/agent_commands.json"
+export KID_PC_DESIRED_POLICIES_FILE="$INSTALL_DIR/desired_policies.json"
+export KID_PC_PUBLIC_URL="$PUBLIC_URL"
+export KID_PC_PANEL_PASSWORD="$PANEL_PASSWORD"
 export KID_PC_PANEL_PORT="$PANEL_PORT"
 exec >>"$LOG_FILE" 2>&1
 exec "$PYTHON" -m src.web_panel
@@ -158,6 +163,16 @@ PY
 fi
 PAIRING_TOKEN="$(tr -d '\r\n' < "$PAIRING_TOKEN_FILE")"
 
+PANEL_PASSWORD_FILE="$INSTALL_DIR/panel.password"
+if [[ ! -s "$PANEL_PASSWORD_FILE" ]]; then
+    "$PYTHON" - <<'PY' >"$PANEL_PASSWORD_FILE"
+import secrets
+print(secrets.token_urlsafe(18))
+PY
+    chmod 600 "$PANEL_PASSWORD_FILE"
+fi
+PANEL_PASSWORD="$(tr -d '\r\n' < "$PANEL_PASSWORD_FILE")"
+
 PARENT_IP="$("$PYTHON" - <<'PY'
 import socket
 
@@ -171,8 +186,11 @@ finally:
     sock.close()
 PY
 )"
+PUBLIC_URL="${KID_PC_PUBLIC_URL:-http://${PARENT_IP}:${PANEL_PORT}}"
+PUBLIC_URL="${PUBLIC_URL%/}"
 
-CHILD_COMMAND="powershell -NoProfile -ExecutionPolicy Bypass -Command \"iex (irm '${RAW_BASE}/scripts/install_child.ps1'); Install-KidPCMonitorChild -ParentUrl 'http://${PARENT_IP}:${PANEL_PORT}' -PairingToken '${PAIRING_TOKEN}'\""
+CHILD_COMMAND="powershell -NoProfile -ExecutionPolicy Bypass -Command \"iex (irm '${RAW_BASE}/scripts/install_child.ps1'); Install-KidPCMonitorChild -ParentUrl '${PUBLIC_URL}' -PairingToken '${PAIRING_TOKEN}'\""
+MAC_CHILD_COMMAND="curl -fsSL '${RAW_BASE}/scripts/install_child_macos.sh' | sudo /bin/bash -s -- --parent-url '${PUBLIC_URL}' --pairing-token '${PAIRING_TOKEN}'"
 
 write_parent_runner
 stop_existing_systemd_user_service
@@ -186,10 +204,17 @@ cat <<EOF
 Kid PC Monitor parent panel is ready.
 
 Open:
-  http://${PARENT_IP}:${PANEL_PORT}
+  ${PUBLIC_URL}
+
+Panel login:
+  username: admin
+  password: ${PANEL_PASSWORD}
 
 Run this ONE command on each child Windows PC from an Administrator PowerShell:
   ${CHILD_COMMAND}
+
+Run this ONE command on each child Mac from an administrator Terminal:
+  ${MAC_CHILD_COMMAND}
 
 Background service:
   ${BACKGROUND_SERVICE}

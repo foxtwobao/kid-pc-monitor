@@ -11,6 +11,9 @@ DATA_DIR = Path(r"C:\ProgramData\KidPCMonitor")
 POLICY_PATH = DATA_DIR / "policy.json"
 STATE_PATH = DATA_DIR / "state.json"
 SECRET_PATH = DATA_DIR / "agent.secret"
+DEVICE_ID_PATH = DATA_DIR / "device.id"
+SERVER_URL_PATH = DATA_DIR / "server.url"
+COMMAND_RESULTS_PATH = DATA_DIR / "command_results.json"
 HELPER_COMMAND_PATH = DATA_DIR / "helper_commands.jsonl"
 EVENT_LOG_PATH = DATA_DIR / "events.jsonl"
 UNINSTALL_HASH_PATH = DATA_DIR / "uninstall.sha256"
@@ -46,6 +49,17 @@ New-NetFirewallRule -DisplayName "Kid PC Monitor Agent" -Direction Inbound -Prot
 
 def configure_firewall(parent_ip: str | None) -> None:
     run_powershell(firewall_script(parent_ip))
+
+
+def remove_firewall_script() -> str:
+    return '''
+Remove-NetFirewallRule -DisplayName "Kid PC Monitor Agent" -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName "Kid PC Monitor (agent)" -ErrorAction SilentlyContinue
+'''
+
+
+def remove_agent_firewall_rule() -> None:
+    run_powershell(remove_firewall_script())
 
 
 def service_recovery_command() -> list[str]:

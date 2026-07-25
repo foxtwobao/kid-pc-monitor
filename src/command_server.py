@@ -50,4 +50,8 @@ def build_server(host: str, port: int, dispatcher: CommandDispatcher) -> sockets
         pass
 
     BoundHandler.dispatcher = dispatcher
-    return socketserver.ThreadingTCPServer((host, port), BoundHandler)
+    class ReusableThreadingTCPServer(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    return ReusableThreadingTCPServer((host, port), BoundHandler)
