@@ -84,7 +84,7 @@ def service_recovery_command() -> list[str]:
         "reset=",
         "86400",
         "actions=",
-        "restart/60000/restart/60000/restart/60000",
+        "restart/10000/restart/10000/restart/10000",
     ]
 
 

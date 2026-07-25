@@ -34,7 +34,7 @@ def test_service_recovery_command_restarts_service():
     command = service_recovery_command()
 
     assert command[:3] == ["sc.exe", "failure", SERVICE_NAME]
-    assert "restart/60000/restart/60000/restart/60000" in command
+    assert "restart/10000/restart/10000/restart/10000" in command
 
 
 def test_remove_firewall_script_removes_current_and_legacy_rules():
