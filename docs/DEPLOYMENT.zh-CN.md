@@ -68,19 +68,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "iex (irm 'https://raw.gi
 
 ### macOS 孩子端
 
-孩子 Mac 需要提前安装 Python 3.10+。在管理员终端执行 Web 首页显示的 macOS 命令，格式类似：
+孩子 Mac 不需要安装 Python、Homebrew 或 Xcode。在管理员终端执行 Web 首页显示的 macOS 命令，格式类似：
 
 ```bash
-curl -fsSL 'https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_child_macos.sh' | sudo /bin/bash -s -- --parent-url 'http://<家长电脑IP>:5000' --pairing-token '<token>'
+curl -fsSL 'https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_child_macos_swift.sh' | sudo /bin/bash -s -- --parent-url 'http://<家长电脑IP>:5000' --pairing-token '<token>'
 ```
 
-安装器会列出本机可登录账号，让安装人员选择孩子账号。也可以在命令末尾追加：
-
-```bash
---child-user '孩子的macOS用户名'
-```
-
-安装器只允许选择标准用户。所有 macOS 管理员账号会自动写入策略的 `exempt_users`。
+安装器会读取本机可登录账号，并把所有 macOS 管理员账号自动写入策略的 `exempt_users`。安装完成后从家长面板选择需要监控的标准用户。
 
 `monitored_users` 空列表明确表示“不监控任何账号”，不会退回成全员监控。只有策略显式设置 `monitor_all_users: true` 时，才会监控所有非豁免账号。
 
@@ -104,7 +98,7 @@ Windows 和 macOS 客户端均主动向服务端发起 HTTP(S) 轮询，不监�
 
 - Windows 10/11 或 macOS
 - Windows 使用管理员 PowerShell；macOS 使用可执行 `sudo` 的管理员终端
-- Python 3.10+
+- Windows 孩子端需要 Python 3.10+；macOS 孩子端使用原生 Swift 客户端，无需 Python
 - 孩子日常账号建议是标准用户，不要给管理员权限
 
 ## 安装后检查

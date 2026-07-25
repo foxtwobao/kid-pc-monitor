@@ -135,6 +135,8 @@ def save_device_profile(
     platform=None,
     last_ip=None,
     available_users=None,
+    runtime=None,
+    architecture=None,
 ):
     device_id = str(ip).strip()
     if not device_id:
@@ -156,19 +158,36 @@ def save_device_profile(
         profile["platform"] = str(platform)
     if last_ip:
         profile["last_ip"] = str(last_ip)
+    if runtime:
+        profile["runtime"] = str(runtime)
+    if architecture:
+        profile["architecture"] = str(architecture)
     profiles[device_id] = profile
     atomic_write_json(path, profiles)
     return profiles
 
 
-def update_device_profile_runtime(device_id, last_ip, agent_version, available_users=None, profiles_file=None):
+def update_device_profile_runtime(
+    device_id,
+    last_ip,
+    agent_version,
+    available_users=None,
+    runtime=None,
+    architecture=None,
+    profiles_file=None,
+):
     path = profiles_file or os.environ.get("KID_PC_DEVICE_PROFILES_FILE", DEVICE_PROFILES_FILE)
     profiles = load_device_profiles(path)
     profile = profiles.get(str(device_id))
     if not isinstance(profile, dict):
         return profiles
     changed = False
-    for key, value in (("last_ip", last_ip), ("agent_version", agent_version)):
+    for key, value in (
+        ("last_ip", last_ip),
+        ("agent_version", agent_version),
+        ("runtime", runtime),
+        ("architecture", architecture),
+    ):
         if value and profile.get(key) != value:
             profile[key] = str(value)
             changed = True
@@ -358,7 +377,7 @@ def child_install_command(parent_url):
 def mac_child_install_command(parent_url):
     parent = str(parent_url).rstrip("/")
     token = current_pairing_token()
-    script_url = f"{RAW_BASE}/scripts/install_child_macos.sh"
+    script_url = f"{RAW_BASE}/scripts/install_child_macos_swift.sh"
     return (
         f"curl -fsSL {shell_single_quote(script_url)} | sudo /bin/bash -s -- "
         f"--parent-url {shell_single_quote(parent)} --pairing-token {shell_single_quote(token)}"
@@ -1135,6 +1154,8 @@ def pair_child():
     secret = str(data.get("secret") or "").strip()
     hostname = str(data.get("hostname") or f"Device {device_id}").strip()
     platform = str(data.get("platform") or "windows").strip().lower()
+    runtime = str(data.get("runtime") or "python").strip().lower()
+    architecture = str(data.get("architecture") or "").strip().lower()
     monitored_users = data.get("monitored_users") or []
     if isinstance(monitored_users, str):
         monitored_users = [monitored_users]
@@ -1154,6 +1175,8 @@ def pair_child():
             platform=platform,
             last_ip=last_ip,
             available_users=available_users,
+            runtime=runtime,
+            architecture=architecture,
         )
     except ValueError as exc:
         return jsonify({"success": False, "error": str(exc)}), 400
@@ -1169,6 +1192,8 @@ def pair_child():
         "monitored_users": [str(user).strip() for user in monitored_users if str(user).strip()],
         "available_users": available_users,
         "platform": platform,
+        "runtime": runtime,
+        "architecture": architecture,
         "last_ip": last_ip,
     }
     return jsonify({
@@ -1179,6 +1204,8 @@ def pair_child():
         "monitored_users": monitored_users,
         "available_users": available_users,
         "platform": platform,
+        "runtime": runtime,
+        "architecture": architecture,
     })
 
 
@@ -1198,11 +1225,15 @@ def agent_poll():
 
     status = body.get("status") if isinstance(body.get("status"), dict) else {}
     agent_version = str(body.get("agent_version") or "0.0.0")
+    runtime = str(body.get("runtime") or "python").strip().lower()
+    architecture = str(body.get("architecture") or "").strip().lower()
     last_ip = str(request.remote_addr or "")
     AGENT_STATUSES[device_id] = {
         "status": status,
         "seen_at": time.time(),
         "agent_version": agent_version,
+        "runtime": runtime,
+        "architecture": architecture,
         "last_ip": last_ip,
     }
     profiles = update_device_profile_runtime(
@@ -1210,6 +1241,8 @@ def agent_poll():
         last_ip,
         agent_version,
         available_users=status.get("available_users") if "available_users" in status else None,
+        runtime=runtime,
+        architecture=architecture,
     )
     profile = profiles.get(device_id, {}) if isinstance(profiles.get(device_id), dict) else {}
     entry = discovered_pcs.setdefault(device_id, {})
@@ -1218,6 +1251,8 @@ def agent_poll():
         "platform": profile.get("platform"),
         "last_ip": last_ip,
         "agent_version": agent_version,
+        "runtime": runtime,
+        "architecture": architecture,
         "available_users": clean_user_list(profile.get("available_users", [])),
         "last_seen": datetime.now(),
         "status": "online",
@@ -1226,7 +1261,7 @@ def agent_poll():
     ensure_desired_policy_command(device_id, status)
     command = next_agent_command(device_id)
     update = None
-    if agent_version != AGENT_VERSION:
+    if agent_version != AGENT_VERSION and runtime != "swift":
         _package, package_sha256 = agent_package()
         public_base = os.environ.get("KID_PC_PUBLIC_URL", request.url_root).rstrip("/")
         update = {

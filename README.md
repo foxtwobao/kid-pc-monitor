@@ -68,7 +68,7 @@ Full Chinese deployment guide: [docs/DEPLOYMENT.zh-CN.md](docs/DEPLOYMENT.zh-CN.
 ## ⚠️ Technical Skills Required
 
 The one-line installer handles the common path, but you'll still need to:
-- Install Python
+- Install Python on the parent/server and Windows child machines
 - Use a terminal / command prompt
 - Understand domains, HTTPS, and reverse proxies when exposing the panel publicly
 - Open the web-panel port on the parent server when it is not behind a reverse proxy
@@ -80,7 +80,7 @@ If these terms scare you, consider commercial alternatives like:
 - Windows Family Safety
 
 ### Prerequisites
-- **Kid computers:** Windows 10/11 or macOS with Python 3.10+
+- **Kid computers:** Windows 10/11 with Python 3.10+, or macOS 12+ using the native Swift client
 - **Parent / admin machine:** Windows, Linux, or macOS with Python 3.10+
 - **Network:** Child devices only need outbound HTTP(S) access to the configured parent URL. The parent panel listens on TCP **5000** by default; production deployments should place it behind an HTTPS domain.
 
@@ -119,9 +119,10 @@ python scripts\install_service.py --parent-url https://parent.example.com --unin
 > Save the uninstall token somewhere private. It is required by
 > `scripts\uninstall_service.py`.
 
-**macOS child:** Use the macOS command shown on the web panel. It installs a
-root LaunchDaemon for enforcement and a per-login LaunchAgent for warnings and
-messages. Python 3.10+ must already be installed from python.org or Homebrew.
+**macOS child:** Use the macOS command shown on the web panel. It downloads the
+small native Swift executable and installs a root LaunchDaemon for enforcement
+plus a per-login LaunchAgent for warnings and messages. The child Mac does not
+need Python, Homebrew, or Xcode.
 
 The installed files are stored under:
 

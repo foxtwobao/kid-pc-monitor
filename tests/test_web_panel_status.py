@@ -117,7 +117,7 @@ def test_mac_child_install_command_uses_parent_url_and_pairing_token(monkeypatch
 
     command = mac_child_install_command("http://192.168.10.38:5000")
 
-    assert "install_child_macos.sh" in command
+    assert "install_child_macos_swift.sh" in command
     assert "--parent-url 'http://192.168.10.38:5000'" in command
     assert "--pairing-token 'pair-me'" in command
 

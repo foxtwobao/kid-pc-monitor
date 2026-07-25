@@ -25,6 +25,10 @@ templates/
 .DS_Store
 Thumbs.db
 
+# Swift
+.build/
+.swiftpm/
+
 # App specific
 pc_control_state.json
 *.log

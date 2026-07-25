@@ -39,12 +39,16 @@ def test_pairing_uses_stable_device_id_and_records_current_ip(tmp_path, monkeypa
         "monitored_users": [],
         "available_users": ["kid", "teen"],
         "platform": "macos",
+        "runtime": "swift",
+        "architecture": "arm64",
     }, environ_base={"REMOTE_ADDR": "203.0.113.8"})
 
     assert response.status_code == 200
     profile = load_device_profiles()["device-123"]
     assert profile["last_ip"] == "203.0.113.8"
     assert profile["platform"] == "macos"
+    assert profile["runtime"] == "swift"
+    assert profile["architecture"] == "arm64"
     assert profile["monitored_users"] == []
     assert profile["available_users"] == ["kid", "teen"]
 
@@ -189,6 +193,35 @@ def test_old_agent_receives_signed_update_manifest(tmp_path, monkeypatch):
     assert body["update"]["version"] == AGENT_VERSION
     assert len(body["update"]["sha256"]) == 64
     assert f"/api/agent/package/{AGENT_VERSION}" in body["update"]["url"]
+
+
+def test_swift_agent_does_not_receive_python_source_update(tmp_path, monkeypatch):
+    configure_gateway_files(tmp_path, monkeypatch)
+    app.test_client().post("/api/pair", json={
+        "token": "pair-me",
+        "device_id": "device-123",
+        "hostname": "kid-mac",
+        "secret": "ab" * 32,
+        "platform": "macos",
+        "runtime": "swift",
+        "architecture": "arm64",
+    })
+    envelope = sign_message({
+        "device_id": "device-123",
+        "agent_version": "0.1.0",
+        "runtime": "swift",
+        "architecture": "arm64",
+        "status": {"current_user": "kid", "policy": None, "state": {}},
+        "results": [],
+    }, bytes.fromhex("ab" * 32))
+
+    response = app.test_client().post("/api/agent/poll", json=envelope)
+    body = verify_message(response.get_json(), bytes.fromhex("ab" * 32), None, NonceStore())
+
+    assert body["update"] is None
+    profile = load_device_profiles()["device-123"]
+    assert profile["runtime"] == "swift"
+    assert profile["architecture"] == "arm64"
 
 
 def test_agent_package_endpoint_contains_cross_platform_runtime():
