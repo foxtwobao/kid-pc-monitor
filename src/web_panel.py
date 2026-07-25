@@ -286,9 +286,12 @@ def update_desired_policy(ip, body, current_status=None, desired_file=None, now_
 
     policy["device_id"] = str(policy.get("device_id") or ip)
     policy["policy_version"] = int(base.get("policy_version", 0)) + 1
-    policy["updated_at"] = (now_provider or datetime.now)()
-    if not isinstance(policy["updated_at"], str):
-        policy["updated_at"] = policy["updated_at"].isoformat()
+    updated_at = (now_provider or (lambda: datetime.now().astimezone()))()
+    if not isinstance(updated_at, str):
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.astimezone()
+        updated_at = updated_at.isoformat()
+    policy["updated_at"] = updated_at
     validated = Policy.from_dict(policy).to_dict()
     load_desired_policies(desired_file)
     DESIRED_POLICIES[str(ip)] = validated

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from src.web_panel import (
     DEVICE_SECRETS,
     PENDING_COMMANDS,
@@ -392,6 +394,19 @@ def test_update_desired_policy_builds_full_policy_for_offline_limit(tmp_path, mo
     assert policy["daily_limit_minutes"] == 90
     assert policy["monitored_users"] == ["Phil"]
     assert load_desired_policies(desired_file)["192.168.10.251"]["daily_limit_minutes"] == 90
+
+
+def test_update_desired_policy_adds_timezone_to_datetime_provider(tmp_path):
+    DESIRED_POLICIES.clear()
+
+    policy = update_desired_policy(
+        "device-1",
+        {"command": "set_monitored_users", "monitored_users": ["kid"]},
+        desired_file=tmp_path / "desired.json",
+        now_provider=lambda: datetime(2026, 7, 25, 19, 50, 24),
+    )
+
+    assert datetime.fromisoformat(policy["updated_at"]).tzinfo is not None
 
 
 def test_update_desired_policy_accepts_zero_limit(tmp_path, monkeypatch):
