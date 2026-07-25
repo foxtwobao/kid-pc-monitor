@@ -15,6 +15,7 @@ from src.helper_ipc import append_command, clear_command_file
 from src.kid_service import KidServiceCore
 from src.windows_hardening import (
     COMMAND_RESULTS_PATH,
+    configure_service_recovery,
     DEVICE_ID_PATH,
     EVENT_LOG_PATH,
     HELPER_COMMAND_PATH,
@@ -51,6 +52,15 @@ def should_continue(stop_event, interval_seconds: int = 1) -> bool:
         time.sleep(interval_seconds)
         return True
     return not stop_event.wait(interval_seconds)
+
+
+def ensure_service_configuration() -> bool:
+    try:
+        configure_service_recovery()
+    except Exception as exc:
+        append_event(EVENT_LOG_PATH, "service.configure_failed", {"error": str(exc)})
+        return False
+    return True
 
 
 def build_poller(core: KidServiceCore) -> AgentPoller:
@@ -141,6 +151,7 @@ if win32serviceutil is not None:
 
         def SvcDoRun(self):
             servicemanager.LogInfoMsg("Kid PC Monitor Service starting")
+            ensure_service_configuration()
             run_agent(self._stop_requested, self.session_tracker)
             servicemanager.LogInfoMsg("Kid PC Monitor Service stopped")
 

@@ -63,3 +63,32 @@ def test_extract_session_change_session_id_accepts_pywin32_tuple():
     assert windows_service.extract_session_change_session_id((3,)) == 3
     assert windows_service.extract_session_change_session_id(4) == 4
     assert windows_service.extract_session_change_session_id(None) is None
+
+
+def test_service_startup_refreshes_recovery_configuration(monkeypatch):
+    import src.windows_service as windows_service
+
+    calls = []
+    monkeypatch.setattr(windows_service, "configure_service_recovery", lambda: calls.append("configured"))
+
+    assert windows_service.ensure_service_configuration() is True
+    assert calls == ["configured"]
+
+
+def test_service_configuration_failure_is_logged_without_stopping_agent(monkeypatch):
+    import src.windows_service as windows_service
+
+    events = []
+    monkeypatch.setattr(
+        windows_service,
+        "configure_service_recovery",
+        lambda: (_ for _ in ()).throw(RuntimeError("denied")),
+    )
+    monkeypatch.setattr(
+        windows_service,
+        "append_event",
+        lambda path, event_type, data: events.append((path, event_type, data)),
+    )
+
+    assert windows_service.ensure_service_configuration() is False
+    assert events[0][1:] == ("service.configure_failed", {"error": "denied"})
