@@ -29,7 +29,7 @@ enum HelperRuntime {
         guard let object = message.objectValue, targetsCurrentUser(object), let type = object["type"]?.stringValue else { return }
         switch type {
         case "lock":
-            _ = try? SystemCommands.run(SystemCommands.cgSession, ["-suspend"])
+            try? SystemCommands.lockCurrentSession()
         case "warning":
             let minutes = object["minutes"]?.intValue ?? 0
             SystemCommands.showNotification("Computer will lock in \(minutes) \(minutes == 1 ? "minute" : "minutes").")

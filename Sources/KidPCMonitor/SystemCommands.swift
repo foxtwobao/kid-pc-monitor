@@ -17,6 +17,7 @@ private final class PipeDrain: @unchecked Sendable {
 
 enum SystemCommands {
     static let cgSession = "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
+    static let pmset = "/usr/bin/pmset"
 
     @discardableResult
     static func run(_ executable: String, _ arguments: [String], check: Bool = false) throws -> ProcessResult {
@@ -78,7 +79,17 @@ enum SystemCommands {
         }
         let uidResult = try run("/usr/bin/id", ["-u", username], check: true)
         guard let uid = String(data: uidResult.stdout, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
-        _ = try run("/bin/launchctl", ["asuser", uid, "/usr/bin/sudo", "-u", username, "--", cgSession, "-suspend"], check: true)
+        let command = lockCommand()
+        _ = try run(
+            "/bin/launchctl",
+            ["asuser", uid, "/usr/bin/sudo", "-u", username, "--", command.executable] + command.arguments,
+            check: true
+        )
+    }
+
+    static func lockCurrentSession() throws {
+        let command = lockCommand()
+        _ = try run(command.executable, command.arguments, check: true)
     }
 
     static func scheduleShutdown(seconds: Int) throws {
@@ -99,6 +110,13 @@ enum SystemCommands {
             for child in array { if let found = findBoolean(child, key: key) { return found } }
         }
         return nil
+    }
+
+    private static func lockCommand() -> (executable: String, arguments: [String]) {
+        if FileManager.default.isExecutableFile(atPath: cgSession) {
+            return (cgSession, ["-suspend"])
+        }
+        return (pmset, ["displaysleepnow"])
     }
 }
 
