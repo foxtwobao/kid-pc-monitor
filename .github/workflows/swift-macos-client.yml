@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v5
       - name: Build and test
         run: scripts/build_macos_swift.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: kidpc-monitor-macos
           path: dist/kidpc-monitor-macos-*
