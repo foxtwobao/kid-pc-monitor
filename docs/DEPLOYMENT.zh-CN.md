@@ -7,14 +7,14 @@
 在家长电脑上执行一行命令：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_parent.sh | bash
+curl -fsSL https://raw.githubusercontent.com/foxtwobao/kidone/main/scripts/install_parent.sh | bash
 ```
 
 绑定公网域名时，先设置客户端实际可访问的 HTTPS 地址：
 
 ```bash
 export KID_PC_PUBLIC_URL=https://parent.example.com
-curl -fsSL https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_parent.sh | bash
+curl -fsSL https://raw.githubusercontent.com/foxtwobao/kidone/main/scripts/install_parent.sh | bash
 ```
 
 反向代理需要转发 Web 页面以及 `/api/agent/*` 路径。
@@ -40,7 +40,7 @@ Web 首页会分别显示 Windows 和 macOS 孩子端安装命令，可以直接
 ### 启动
 
 ```bash
-git clone https://github.com/foxtwobao/kid-pc-monitor.git
+git clone https://github.com/foxtwobao/kidone.git
 cd kid-pc-monitor
 cp .env.example .env
 docker compose pull
@@ -170,7 +170,7 @@ Gunicorn 必须保持单 worker，因为在线状态和防重放 nonce 当前保
 在孩子 Windows 电脑上，用 **管理员 PowerShell** 执行服务端终端里打印的那一行命令，格式类似：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command "iex (irm 'https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_child.ps1'); Install-KidPCMonitorChild -ParentUrl 'http://<家长电脑IP>:5000' -PairingToken '<服务端打印的token>'"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "iex (irm 'https://raw.githubusercontent.com/foxtwobao/kidone/main/scripts/install_child.ps1'); Install-KidPCMonitorChild -ParentUrl 'http://<家长电脑IP>:5000' -PairingToken '<服务端打印的token>'"
 ```
 
 孩子端会自动完成：
@@ -203,7 +203,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "iex (irm 'https://raw.gi
 孩子 Mac 不需要安装 Python、Homebrew 或 Xcode。在管理员终端执行 Web 首页显示的 macOS 命令，格式类似：
 
 ```bash
-curl -fsSL 'https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_child_macos_swift.sh' | sudo /bin/bash -s -- --parent-url 'http://<家长电脑IP>:5000' --pairing-token '<token>'
+curl -fsSL 'https://raw.githubusercontent.com/foxtwobao/kidone/main/scripts/install_child_macos_swift.sh' | sudo /bin/bash -s -- --parent-url 'http://<家长电脑IP>:5000' --pairing-token '<token>'
 ```
 
 安装器会读取本机可登录账号，并把所有 macOS 管理员账号自动写入策略的 `exempt_users`。安装完成后从家长面板选择需要监控的标准用户。
@@ -318,7 +318,7 @@ C:\ProgramData\KidPCMonitor\policy.json
 服务端重新执行同一行命令即可更新：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_parent.sh | bash
+curl -fsSL https://raw.githubusercontent.com/foxtwobao/kidone/main/scripts/install_parent.sh | bash
 ```
 
 新架构客户端会在轮询响应中接收签名更新清单。发现服务端 `AGENT_VERSION` 更高时，会：

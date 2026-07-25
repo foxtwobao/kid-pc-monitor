@@ -42,7 +42,7 @@ DEVICE_PROFILES_FILE = os.environ.get("KID_PC_DEVICE_PROFILES_FILE", default_dat
 PAIRING_TOKEN_FILE = os.environ.get("KID_PC_PAIRING_TOKEN_FILE", default_data_file("pairing.token"))
 PANEL_PASSWORD_FILE = os.environ.get("KID_PC_PANEL_PASSWORD_FILE", default_data_file("panel.password"))
 AGENT_COMMANDS_FILE = os.environ.get("KID_PC_AGENT_COMMANDS_FILE", default_data_file("agent_commands.json"))
-RAW_BASE = os.environ.get("KID_PC_RAW_BASE", "https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main")
+RAW_BASE = os.environ.get("KID_PC_RAW_BASE", "https://raw.githubusercontent.com/foxtwobao/kidone/main")
 AGENT_COMMANDS = {}
 AGENT_STATUSES = {}
 AGENT_POLL_NONCES = NonceStore()
@@ -673,7 +673,7 @@ def swift_agent_update_manifest(architecture, version=AGENT_VERSION, opener=urlo
         return dict(cached)
     release_base = os.environ.get(
         "KID_PC_SWIFT_RELEASE_BASE",
-        f"https://github.com/foxtwobao/kid-pc-monitor/releases/download/swift-v{version}",
+        f"https://github.com/foxtwobao/kidone/releases/download/swift-v{version}",
     ).rstrip("/")
     asset_url = f"{release_base}/kidpc-monitor-macos-{architecture}"
     with opener(f"{asset_url}.sha256", timeout=15) as response:

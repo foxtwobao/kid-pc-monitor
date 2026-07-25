@@ -4,7 +4,7 @@ from pathlib import Path
 def test_parent_bootstrap_prints_child_one_liner():
     script = Path("scripts/install_parent.sh").read_text(encoding="utf-8")
 
-    assert "raw.githubusercontent.com/foxtwobao/kid-pc-monitor" in script
+    assert "raw.githubusercontent.com/foxtwobao/kidone" in script
     assert "Install-KidPCMonitorChild" in script
     assert "install_child_macos.sh" in script
     assert "MAC_CHILD_COMMAND" in script

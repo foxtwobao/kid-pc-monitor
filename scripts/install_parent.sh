@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_URL="${KID_PC_REPO_URL:-https://github.com/foxtwobao/kid-pc-monitor.git}"
-RAW_BASE="${KID_PC_RAW_BASE:-https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main}"
+REPO_URL="${KID_PC_REPO_URL:-https://github.com/foxtwobao/kidone.git}"
+RAW_BASE="${KID_PC_RAW_BASE:-https://raw.githubusercontent.com/foxtwobao/kidone/main}"
 INSTALL_DIR="${KID_PC_PARENT_DIR:-$HOME/.kid-pc-monitor/app}"
 PANEL_PORT="${KID_PC_PANEL_PORT:-5000}"
 CURRENT_USER="${USER:-$(id -un)}"

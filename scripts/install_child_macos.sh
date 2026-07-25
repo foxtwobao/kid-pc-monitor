@@ -3,7 +3,7 @@ set -euo pipefail
 
 PARENT_URL=""
 PAIRING_TOKEN=""
-REPO_ZIP_URL="https://github.com/foxtwobao/kid-pc-monitor/archive/refs/heads/main.zip"
+REPO_ZIP_URL="https://github.com/foxtwobao/kidone/archive/refs/heads/main.zip"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in

@@ -34,7 +34,7 @@ DIY parental control system for parents who code. If you know what 'pip install'
 On the parent/server machine:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_parent.sh | bash
+curl -fsSL https://raw.githubusercontent.com/foxtwobao/kidone/main/scripts/install_parent.sh | bash
 ```
 
 Do not expose the Flask port directly without HTTPS. Put it behind a reverse
@@ -45,7 +45,7 @@ the installer:
 
 ```bash
 export KID_PC_PUBLIC_URL=https://parent.example.com
-curl -fsSL https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_parent.sh | bash
+curl -fsSL https://raw.githubusercontent.com/foxtwobao/kidone/main/scripts/install_parent.sh | bash
 ```
 
 Then open the web panel and copy the matching Windows or macOS child install command.
@@ -55,7 +55,7 @@ Then open the web panel and copy the matching Windows or macOS child install com
 The parent/server can run without installing Python on the host:
 
 ```bash
-git clone https://github.com/foxtwobao/kid-pc-monitor.git
+git clone https://github.com/foxtwobao/kidone.git
 cd kid-pc-monitor
 cp .env.example .env
 docker compose pull
@@ -156,7 +156,7 @@ Run the web panel on a separate PC (your own computer). More secure since kids c
 
 1. **On each kid's PC:**
 ```bash
-git clone https://github.com/foxtwobao/kid-pc-monitor.git
+git clone https://github.com/foxtwobao/kidone.git
 cd kid-pc-monitor
 
 # Run installer as administrator
@@ -194,7 +194,7 @@ The web panel needs Flask. Best practice is to install it into an isolated
 clash with other projects:
 
 ```bash
-git clone https://github.com/foxtwobao/kid-pc-monitor.git
+git clone https://github.com/foxtwobao/kidone.git
 cd kid-pc-monitor
 
 # Create and activate a virtual environment (best practice)
@@ -220,7 +220,7 @@ python -m src.web_panel
 **Linux parent machine:** The web panel does not require `pywin32`; `requirements.txt` installs it only on Windows. From the repo root:
 
 ```bash
-git clone https://github.com/foxtwobao/kid-pc-monitor.git
+git clone https://github.com/foxtwobao/kidone.git
 cd kid-pc-monitor
 python3 -m venv .venv
 source .venv/bin/activate   # On Windows: .venv\Scripts\activate
@@ -414,4 +414,4 @@ Created by parents, for parents. Special thanks to all contributors who help mak
 
 ---
 
-**Need Help?** Open an [issue](https://github.com/foxtwobao/kid-pc-monitor/issues) or check our [FAQ](docs/FAQ.md)
+**Need Help?** Open an [issue](https://github.com/foxtwobao/kidone/issues) or check our [FAQ](docs/FAQ.md)

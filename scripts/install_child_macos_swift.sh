@@ -5,7 +5,7 @@ PARENT_URL=""
 PAIRING_TOKEN=""
 BINARY_URL=""
 CHECKSUM_URL=""
-RELEASE_BASE="${KID_PC_SWIFT_RELEASE_BASE:-https://github.com/foxtwobao/kid-pc-monitor/releases/latest/download}"
+RELEASE_BASE="${KID_PC_SWIFT_RELEASE_BASE:-https://github.com/foxtwobao/kidone/releases/latest/download}"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in

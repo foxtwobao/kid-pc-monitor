@@ -227,7 +227,7 @@ function Install-KidPCMonitorChild {
         [Parameter(Mandatory = $true)]
         [string]$PairingToken,
 
-        [string]$RepoZipUrl = "https://github.com/foxtwobao/kid-pc-monitor/archive/refs/heads/main.zip"
+        [string]$RepoZipUrl = "https://github.com/foxtwobao/kidone/archive/refs/heads/main.zip"
     )
 
     $ErrorActionPreference = "Stop"

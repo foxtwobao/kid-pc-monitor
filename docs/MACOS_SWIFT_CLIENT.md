@@ -48,7 +48,7 @@ The child installer selects only the current Mac architecture.
 The parent panel generates the command, or it can be run directly:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scripts/install_child_macos_swift.sh \
+curl -fsSL https://raw.githubusercontent.com/foxtwobao/kidone/main/scripts/install_child_macos_swift.sh \
   | sudo /bin/bash -s -- \
       --parent-url 'https://parent.example.com' \
       --pairing-token '<token>'
