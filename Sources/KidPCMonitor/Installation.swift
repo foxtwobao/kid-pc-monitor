@@ -70,7 +70,7 @@ enum Installation {
         let result = try SystemCommands.run("/usr/bin/dscl", [".", "-list", "/Users", "UniqueID"], check: true)
         guard let output = String(data: result.stdout, encoding: .utf8) else { return [] }
         return output.split(separator: "\n").compactMap { line in
-            let fields = line.split(whereSeparator: \Character.isWhitespace)
+            let fields = line.split(whereSeparator: { $0.isWhitespace })
             guard fields.count >= 2, let uid = Int(fields.last!), (500..<60_000).contains(uid) else { return nil }
             let name = String(fields[0])
             let details = try? SystemCommands.run("/usr/bin/dscl", [".", "-read", "/Users/\(name)", "NFSHomeDirectory", "UserShell"])
