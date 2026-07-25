@@ -64,6 +64,7 @@ def remove_agent_firewall_rule() -> None:
         check=False,
         capture_output=True,
         text=True,
+        errors="replace",
     )
     for rule_name in ("Kid PC Monitor Agent", "Kid PC Monitor (agent)"):
         subprocess.run(
@@ -71,6 +72,7 @@ def remove_agent_firewall_rule() -> None:
             check=False,
             capture_output=True,
             text=True,
+            errors="replace",
         )
 
 

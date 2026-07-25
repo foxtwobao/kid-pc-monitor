@@ -115,6 +115,21 @@ def test_stop_existing_runtime_tolerates_stop_command_failure_when_service_stops
     assert any(command[0] == "powershell.exe" for command in commands)
 
 
+def test_service_queries_replace_undecodable_output(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        install_service.subprocess,
+        "run",
+        lambda command, **kwargs: calls.append(kwargs) or type(
+            "Result", (), {"returncode": 0, "stdout": "STATE : 4 RUNNING"}
+        )(),
+    )
+
+    assert install_service.service_exists() is True
+    assert install_service.service_state() == "RUNNING"
+    assert all(call["errors"] == "replace" for call in calls)
+
+
 def test_remove_legacy_scheduled_task_deletes_old_agent_task(monkeypatch):
     calls = []
     monkeypatch.setattr(

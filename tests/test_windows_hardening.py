@@ -55,5 +55,6 @@ def test_remove_agent_firewall_rule_is_best_effort(monkeypatch):
 
     assert len(calls) == 3
     assert all(call[1]["check"] is False for call in calls)
+    assert all(call[1]["errors"] == "replace" for call in calls)
     assert calls[1][0][-1] == "name=Kid PC Monitor Agent"
     assert calls[2][0][-1] == "name=Kid PC Monitor (agent)"

@@ -42,12 +42,24 @@ def ensure_pywin32_available() -> None:
 
 
 def service_exists() -> bool:
-    result = subprocess.run(["sc.exe", "query", SERVICE_NAME], check=False, capture_output=True, text=True)
+    result = subprocess.run(
+        ["sc.exe", "query", SERVICE_NAME],
+        check=False,
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
     return result.returncode == 0
 
 
 def service_state() -> str | None:
-    result = subprocess.run(["sc.exe", "query", SERVICE_NAME], check=False, capture_output=True, text=True)
+    result = subprocess.run(
+        ["sc.exe", "query", SERVICE_NAME],
+        check=False,
+        capture_output=True,
+        text=True,
+        errors="replace",
+    )
     if result.returncode != 0:
         return None
     for line in result.stdout.splitlines():
@@ -84,7 +96,13 @@ Get-CimInstance Win32_Process |
 
 def stop_existing_runtime() -> None:
     if service_exists():
-        subprocess.run(["sc.exe", "stop", SERVICE_NAME], check=False, capture_output=True, text=True)
+        subprocess.run(
+            ["sc.exe", "stop", SERVICE_NAME],
+            check=False,
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
         wait_for_service_stopped()
     stop_helper_processes()
 
@@ -95,6 +113,7 @@ def remove_legacy_scheduled_task() -> None:
         check=False,
         capture_output=True,
         text=True,
+        errors="replace",
     )
 
 
