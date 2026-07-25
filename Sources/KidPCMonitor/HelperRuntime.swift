@@ -8,16 +8,20 @@ enum HelperRuntime {
         var offset = loadOffset(offsetFile)
         while true {
             if FileManager.default.fileExists(atPath: commandFile.path) {
-                let data = try Data(contentsOf: commandFile)
-                if offset > data.count { offset = 0 }
-                if offset < data.count {
-                    let newData = data.subdata(in: offset..<data.count)
+                let attributes = try FileManager.default.attributesOfItem(atPath: commandFile.path)
+                let fileSize = (attributes[.size] as? NSNumber)?.intValue ?? 0
+                if offset > fileSize { offset = 0 }
+                if offset < fileSize {
+                    let fileHandle = try FileHandle(forReadingFrom: commandFile)
+                    defer { try? fileHandle.close() }
+                    try fileHandle.seek(toOffset: UInt64(offset))
+                    let newData = try fileHandle.readToEnd() ?? Data()
                     for line in newData.split(separator: 0x0a) where !line.isEmpty {
                         if let message = try? JSONDecoder.kidPC.decode(JSONValue.self, from: Data(line)) {
                             handle(message)
                         }
                     }
-                    offset = data.count
+                    offset += newData.count
                     try saveOffset(offset, offsetFile)
                 }
             }

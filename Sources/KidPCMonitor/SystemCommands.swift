@@ -1,5 +1,8 @@
 import Foundation
 import KidPCMonitorCore
+#if canImport(IOKit)
+import IOKit
+#endif
 
 struct ProcessResult {
     var status: Int32
@@ -54,9 +57,9 @@ enum SystemCommands {
     }
 
     static func currentConsoleUsername() -> String {
-        guard let result = try? run("/usr/bin/stat", ["-f", "%Su", "/dev/console"]), result.status == 0,
-              let value = String(data: result.stdout, encoding: .utf8) else { return "" }
-        let username = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attributes = try? FileManager.default.attributesOfItem(atPath: "/dev/console")
+        let username = (attributes?[.ownerAccountName] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return ["", "root", "loginwindow", "_mbsetupuser"].contains(username.lowercased()) ? "" : username
     }
 
@@ -66,9 +69,20 @@ enum SystemCommands {
     }
 
     static func screenIsLocked() -> Bool {
-        guard let result = try? run("/usr/sbin/ioreg", ["-n", "Root", "-d1", "-a"]), result.status == 0,
-              let plist = try? PropertyListSerialization.propertyList(from: result.stdout, options: [], format: nil) else { return false }
-        return findBoolean(plist, key: "CGSSessionScreenIsLocked") ?? false
+        #if canImport(IOKit)
+        let root = IORegistryGetRootEntry(kIOMainPortDefault)
+        guard root != IO_OBJECT_NULL else { return false }
+        defer { IOObjectRelease(root) }
+        guard let property = IORegistryEntryCreateCFProperty(
+            root,
+            "IOConsoleLocked" as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() else { return false }
+        return (property as? NSNumber)?.boolValue ?? false
+        #else
+        return false
+        #endif
     }
 
     static func lockActiveSession(users: [String]) throws {
@@ -100,16 +114,6 @@ enum SystemCommands {
     static func showNotification(_ text: String, title: String = "Kid PC Monitor") {
         let script = "display notification (item 1 of argv) with title (item 2 of argv)"
         _ = try? run("/usr/bin/osascript", ["-e", "on run argv", "-e", script, "-e", "end run", text, title])
-    }
-
-    private static func findBoolean(_ value: Any, key: String) -> Bool? {
-        if let dictionary = value as? [String: Any] {
-            if let number = dictionary[key] as? NSNumber { return number.boolValue }
-            for child in dictionary.values { if let found = findBoolean(child, key: key) { return found } }
-        } else if let array = value as? [Any] {
-            for child in array { if let found = findBoolean(child, key: key) { return found } }
-        }
-        return nil
     }
 
     private static func lockCommand() -> (executable: String, arguments: [String]) {

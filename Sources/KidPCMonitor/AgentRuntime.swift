@@ -2,7 +2,9 @@ import Foundation
 import KidPCMonitorCore
 
 enum AgentRuntime {
-    static let version = "0.4.6"
+    static let version = "0.4.7"
+    private static let maximumHelperCommandBytes = 256 * 1024
+    private static let maximumEventLogBytes = 1024 * 1024
 
     static func run(pollSeconds: Int = 5) async throws -> Never {
         let core = try makeCore()
@@ -55,13 +57,20 @@ enum AgentRuntime {
 
     private static func appendHelperCommand(_ message: JSONValue) throws {
         try FileManager.default.createDirectory(at: Paths.dataDirectory, withIntermediateDirectories: true)
-        if !FileManager.default.fileExists(atPath: Paths.helperCommands.path) {
-            _ = FileManager.default.createFile(atPath: Paths.helperCommands.path, contents: nil)
+        let line = try CanonicalJSON.data(for: message) + Data([0x0a])
+        let attributes = try? FileManager.default.attributesOfItem(atPath: Paths.helperCommands.path)
+        let currentSize = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        if currentSize + line.count > maximumHelperCommandBytes {
+            try AtomicFile.write(line, to: Paths.helperCommands)
+        } else {
+            if !FileManager.default.fileExists(atPath: Paths.helperCommands.path) {
+                _ = FileManager.default.createFile(atPath: Paths.helperCommands.path, contents: nil)
+            }
+            let handle = try FileHandle(forWritingTo: Paths.helperCommands)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: line)
         }
-        let handle = try FileHandle(forWritingTo: Paths.helperCommands)
-        defer { try? handle.close() }
-        try handle.seekToEnd()
-        try handle.write(contentsOf: CanonicalJSON.data(for: message) + Data([0x0a]))
         _ = try? SystemCommands.run("/bin/chmod", ["0644", Paths.helperCommands.path])
     }
 
@@ -74,11 +83,21 @@ enum AgentRuntime {
 
     static func appendLine(_ data: Data, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let line = data + Data([0x0a])
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let currentSize = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+        if currentSize + line.count > maximumEventLogBytes {
+            let archive = url.appendingPathExtension("1")
+            try? FileManager.default.removeItem(at: archive)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.moveItem(at: url, to: archive)
+            }
+        }
         if !FileManager.default.fileExists(atPath: url.path) { _ = FileManager.default.createFile(atPath: url.path, contents: nil) }
         let handle = try FileHandle(forWritingTo: url)
         defer { try? handle.close() }
         try handle.seekToEnd()
-        try handle.write(contentsOf: data + Data([0x0a]))
+        try handle.write(contentsOf: line)
     }
 
     static func requiredString(_ url: URL) throws -> String {

@@ -51,4 +51,46 @@ final class ServiceTests: XCTestCase {
         XCTAssertEqual(response.objectValue?["accepted_policy_version"], .integer(4))
         XCTAssertEqual(try core.loadPolicy()?.dailyLimitMinutes, 45)
     }
+
+    func testLockRetriesAreThrottledAndUnlockDetectionRearmsImmediately() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var now = ISO8601.parse("2026-06-27T12:00:00Z")!
+        var username = "kid"
+        var lockCount = 0
+        let core = try KidServiceCore(
+            policyURL: directory.appendingPathComponent("policy.json"),
+            stateURL: directory.appendingPathComponent("state.json"),
+            usernameProvider: { username },
+            nowProvider: { now },
+            helperSender: { _ in },
+            sessionLocker: { _ in lockCount += 1 },
+            lockRetryInterval: 30
+        )
+        try core.savePolicy(Policy(
+            deviceID: "device",
+            policyVersion: 1,
+            dailyLimitMinutes: 0,
+            monitoredUsers: ["kid"]
+        ))
+
+        try core.tick()
+        let persisted = try StateStore(url: directory.appendingPathComponent("state.json")).load(now: now)
+        XCTAssertEqual(persisted.activeLockReason, "daily_limit")
+        now.addTimeInterval(1)
+        try core.tick()
+        XCTAssertEqual(lockCount, 1)
+
+        username = ""
+        try core.tick()
+        username = "kid"
+        now.addTimeInterval(1)
+        try core.tick()
+        XCTAssertEqual(lockCount, 2)
+
+        now.addTimeInterval(30)
+        try core.tick()
+        XCTAssertEqual(lockCount, 3)
+    }
 }
