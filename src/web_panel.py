@@ -255,7 +255,10 @@ def update_desired_policy(ip, body, current_status=None, desired_file=None, now_
         policy["daily_limit_minutes"] = None
         policy["bedtime_windows"] = []
     elif command == "set_monitored_users":
-        policy["monitored_users"] = clean_user_list(body.get("monitored_users", []))
+        policy["monitored_users"] = exclude_exempt_users(
+            body.get("monitored_users", []),
+            policy.get("exempt_users", []),
+        )
         policy["monitor_all_users"] = False
     elif command == "apply_policy":
         policy = dict(body["policy"])
@@ -675,6 +678,15 @@ def clean_user_list(users):
     return cleaned
 
 
+def exclude_exempt_users(users, exempt_users):
+    exemptions = clean_user_list(exempt_users)
+    return [
+        user
+        for user in clean_user_list(users)
+        if not any(_name_matches(exempt_user, user) for exempt_user in exemptions)
+    ]
+
+
 def monitored_user_candidates_from_status(status, fallback_users=None):
     candidates = []
     policy = status.get("policy") or {} if status else {}
@@ -686,7 +698,7 @@ def monitored_user_candidates_from_status(status, fallback_users=None):
     current_user = status.get("current_user") if status else None
     if current_user:
         candidates.append(current_user)
-    return clean_user_list(candidates)
+    return exclude_exempt_users(candidates, policy.get("exempt_users", []))
 
 
 def account_row_candidates_from_status(status, fallback_users=None):

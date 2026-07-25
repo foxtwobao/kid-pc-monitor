@@ -8,6 +8,7 @@ from src.web_panel import (
     current_user_from_status,
     discovered_pcs,
     ensure_paired_devices_visible,
+    exclude_exempt_users,
     is_policy_command,
     load_pending_commands,
     panel_port,
@@ -122,6 +123,13 @@ def test_mac_child_install_command_uses_parent_url_and_pairing_token(monkeypatch
 
 def test_current_user_from_status_reads_signed_status_body():
     assert current_user_from_status({"current_user": "DESKTOP\\kid"}) == "DESKTOP\\kid"
+
+
+def test_exempt_users_are_not_monitoring_candidates():
+    assert exclude_exempt_users(
+        ["test", "DESKTOP\\hulei"],
+        ["hulei"],
+    ) == ["test"]
 
 
 def test_today_usage_from_status_matches_monitored_domain_user():
@@ -460,6 +468,38 @@ def test_update_desired_policy_sets_monitored_users_without_clearing_limits(tmp_
     assert policy["daily_limit_minutes"] == 90
     assert policy["bedtime_windows"] == [{"start": "21:30", "end": "23:59"}]
     assert policy["monitored_users"] == ["Phil", "foxandcat"]
+
+
+def test_update_desired_policy_excludes_admin_accounts(tmp_path):
+    desired_file = tmp_path / "desired.json"
+    DESIRED_POLICIES.clear()
+    save_desired_policies(
+        {
+            "device-123": {
+                "device_id": "device-123",
+                "policy_version": 1,
+                "daily_limit_minutes": None,
+                "bedtime_windows": [],
+                "monitored_users": [],
+                "monitor_all_users": False,
+                "exempt_users": ["hulei"],
+                "warning_minutes": [10],
+                "temporary_extensions": {},
+                "parent_panel_allowed_ips": [],
+                "updated_at": "2026-07-25T17:00:00+08:00",
+            }
+        },
+        desired_file,
+    )
+
+    policy = update_desired_policy(
+        "device-123",
+        {"command": "set_monitored_users", "monitored_users": ["test", "DESKTOP\\hulei"]},
+        desired_file=desired_file,
+        now_provider=lambda: "2026-07-25T17:10:00+08:00",
+    )
+
+    assert policy["monitored_users"] == ["test"]
 
 
 def test_sync_pending_command_sends_full_apply_policy(tmp_path):
