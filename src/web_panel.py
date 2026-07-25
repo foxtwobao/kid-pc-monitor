@@ -1780,16 +1780,9 @@ CONTROL_TEMPLATE = '''
             .then(data => {
                 showStatus(data.response, data.success);
                 if (data.success) {
-                    const summary = document.getElementById('monitored-users-summary');
-                    if (summary) {
-                        summary.textContent = users.length ? users.join(', ') : 'Not set';
-                    }
-                    if (extraInput) {
-                        extraInput.value = '';
-                    }
                     setTimeout(() => {
                         location.reload();
-                    }, 11000);
+                    }, 1000);
                 }
             });
         }
@@ -1855,9 +1848,16 @@ CONTROL_TEMPLATE = '''
             .then(data => {
                 showStatus(data.response, data.success);
                 if (data.success) {
+                    const summary = document.getElementById('monitored-users-summary');
+                    if (summary) {
+                        summary.textContent = users.length ? users.join(', ') : 'Not set';
+                    }
+                    if (extraInput) {
+                        extraInput.value = '';
+                    }
                     setTimeout(() => {
                         location.reload();
-                    }, 1000);
+                    }, 11000);
                 }
             });
         }
