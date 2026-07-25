@@ -30,6 +30,7 @@ Thumbs.db
 .swiftpm/
 
 # App specific
+.env
 pc_control_state.json
 *.log
 config_local.py

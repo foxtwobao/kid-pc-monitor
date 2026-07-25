@@ -33,6 +33,125 @@ http://<家长电脑IP>:5000
 
 Web 首页会分别显示 Windows 和 macOS 孩子端安装命令，可以直接复制。
 
+## Docker Compose 部署服务端
+
+这种方式只要求服务端安装 Docker，不需要在宿主机安装 Python。
+
+### 启动
+
+```bash
+git clone https://github.com/foxtwobao/kid-pc-monitor.git
+cd kid-pc-monitor
+cp .env.example .env
+docker compose up -d --build
+docker compose ps
+```
+
+默认监听宿主机 `0.0.0.0:5000`，访问：
+
+```text
+http://<服务端IP>:5000
+```
+
+容器首次启动会自动生成面板密码和配对 token。用户名固定为 `admin`：
+
+```bash
+docker compose exec server cat /data/panel.password
+docker compose exec server cat /data/pairing.token
+```
+
+健康检查：
+
+```bash
+curl http://127.0.0.1:5000/healthz
+docker compose ps
+```
+
+### 数据持久化
+
+Compose 使用命名卷 `kid-pc-monitor-data` 保存：
+
+- `panel.password`
+- `pairing.token`
+- `device_secrets.json`
+- `device_profiles.json`
+- `desired_policies.json`
+- `agent_commands.json`
+- `pending_commands.json`
+
+重新构建或替换容器不会丢失这些数据。删除服务时不要执行
+`docker compose down -v`，除非确定要同时清除所有配对和策略。
+
+备份命名卷：
+
+```bash
+docker run --rm \
+  -v kid-pc-monitor_kid-pc-monitor-data:/data:ro \
+  -v "$PWD":/backup \
+  alpine tar czf /backup/kid-pc-monitor-data.tgz -C /data .
+```
+
+项目目录名不是 `kid-pc-monitor` 时，先用 `docker volume ls` 查看实际卷名。
+
+### HTTPS 反向代理
+
+编辑 `.env`：
+
+```dotenv
+KID_PC_BIND_ADDRESS=127.0.0.1
+KID_PC_HOST_PORT=5000
+KID_PC_PUBLIC_URL=https://parent.example.com
+KID_PC_TRUST_PROXY=1
+```
+
+然后重新应用配置：
+
+```bash
+docker compose up -d
+```
+
+反向代理必须转发 Web 页面、`/api/pair` 和 `/api/agent/*`，并设置正确的
+`X-Forwarded-For`、`X-Forwarded-Proto` 和 `Host`。只有反代可信时才开启
+`KID_PC_TRUST_PROXY=1`。
+
+### 从现有非 Docker 服务迁移
+
+先停止旧服务，避免两个服务同时写数据：
+
+```bash
+systemctl --user stop kid-pc-monitor.service
+docker compose up -d --build
+```
+
+把旧目录中的持久化文件复制进容器卷，再修正所有权：
+
+```bash
+for file in panel.password pairing.token device_secrets.json device_profiles.json \
+  desired_policies.json agent_commands.json pending_commands.json; do
+  [ ! -f "$HOME/.kid-pc-monitor/app/$file" ] || \
+    docker compose cp "$HOME/.kid-pc-monitor/app/$file" "server:/data/$file"
+done
+docker compose exec -u root server chown -R kidpc:kidpc /data
+docker compose restart server
+```
+
+迁移后客户端继续使用原设备 ID 和密钥，不需要重新配对。确认 Docker 服务正常后，
+再禁用旧服务：
+
+```bash
+systemctl --user disable kid-pc-monitor.service
+```
+
+### 升级
+
+```bash
+git pull --ff-only
+docker compose up -d --build
+```
+
+Gunicorn 必须保持单 worker，因为在线状态和防重放 nonce 当前保存在进程内。
+并发请求由线程处理，默认 `KID_PC_SERVER_THREADS=4`。
+
 ### 2. 客户端/孩子端
 
 在孩子 Windows 电脑上，用 **管理员 PowerShell** 执行服务端终端里打印的那一行命令，格式类似：

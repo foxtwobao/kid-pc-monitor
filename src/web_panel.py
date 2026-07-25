@@ -12,6 +12,7 @@ import hashlib
 import hmac
 from datetime import datetime
 from urllib.request import urlopen
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from src.agent_auth import NonceStore, sign_message, verify_message
 from src.policy import Policy
@@ -19,18 +20,28 @@ from src.state_store import atomic_write_json
 from src.version import AGENT_VERSION
 
 app = Flask(__name__, static_folder=str(Path(__file__).resolve().parent.parent / "static"))
+if os.environ.get("KID_PC_TRUST_PROXY", "").strip().lower() in {"1", "true", "yes", "on"}:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
 
 # Store discovered PCs
 discovered_pcs = {}
 last_scan_time = None
 PENDING_COMMANDS = {}
 DESIRED_POLICIES = {}
-PENDING_COMMANDS_FILE = os.environ.get("KID_PC_PENDING_COMMANDS_FILE", "pending_commands.json")
-DESIRED_POLICIES_FILE = os.environ.get("KID_PC_DESIRED_POLICIES_FILE", "desired_policies.json")
-DEVICE_SECRETS_FILE = os.environ.get("KID_PC_DEVICE_SECRETS_FILE", "device_secrets.json")
-DEVICE_PROFILES_FILE = os.environ.get("KID_PC_DEVICE_PROFILES_FILE", "device_profiles.json")
-PAIRING_TOKEN_FILE = os.environ.get("KID_PC_PAIRING_TOKEN_FILE", "pairing.token")
-AGENT_COMMANDS_FILE = os.environ.get("KID_PC_AGENT_COMMANDS_FILE", "agent_commands.json")
+DATA_DIRECTORY = os.environ.get("KID_PC_DATA_DIR", "").strip()
+
+
+def default_data_file(name):
+    return os.path.join(DATA_DIRECTORY, name) if DATA_DIRECTORY else name
+
+
+PENDING_COMMANDS_FILE = os.environ.get("KID_PC_PENDING_COMMANDS_FILE", default_data_file("pending_commands.json"))
+DESIRED_POLICIES_FILE = os.environ.get("KID_PC_DESIRED_POLICIES_FILE", default_data_file("desired_policies.json"))
+DEVICE_SECRETS_FILE = os.environ.get("KID_PC_DEVICE_SECRETS_FILE", default_data_file("device_secrets.json"))
+DEVICE_PROFILES_FILE = os.environ.get("KID_PC_DEVICE_PROFILES_FILE", default_data_file("device_profiles.json"))
+PAIRING_TOKEN_FILE = os.environ.get("KID_PC_PAIRING_TOKEN_FILE", default_data_file("pairing.token"))
+PANEL_PASSWORD_FILE = os.environ.get("KID_PC_PANEL_PASSWORD_FILE", default_data_file("panel.password"))
+AGENT_COMMANDS_FILE = os.environ.get("KID_PC_AGENT_COMMANDS_FILE", default_data_file("agent_commands.json"))
 RAW_BASE = os.environ.get("KID_PC_RAW_BASE", "https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main")
 AGENT_COMMANDS = {}
 AGENT_STATUSES = {}
@@ -43,9 +54,9 @@ SWIFT_UPDATE_MANIFEST_CACHE = {}
 
 @app.before_request
 def require_panel_authentication():
-    if request.path == "/api/pair" or request.path.startswith("/api/agent/"):
+    if request.path == "/healthz" or request.path == "/api/pair" or request.path.startswith("/api/agent/"):
         return None
-    password = os.environ.get("KID_PC_PANEL_PASSWORD")
+    password = current_panel_password()
     if not password:
         return None
     auth = request.authorization
@@ -56,6 +67,30 @@ def require_panel_authentication():
         401,
         {"WWW-Authenticate": 'Basic realm="Kid PC Monitor"'},
     )
+
+
+def current_panel_password():
+    env_value = os.environ.get("KID_PC_PANEL_PASSWORD")
+    if env_value:
+        return env_value.strip()
+    password_file = os.environ.get("KID_PC_PANEL_PASSWORD_FILE", PANEL_PASSWORD_FILE)
+    if os.path.exists(password_file):
+        try:
+            with open(password_file, "r", encoding="utf-8") as handle:
+                return handle.read().strip()
+        except OSError:
+            return ""
+    return ""
+
+
+def public_base_url(fallback):
+    configured = os.environ.get("KID_PC_PUBLIC_URL", "").strip()
+    return (configured or str(fallback)).rstrip("/")
+
+
+@app.get("/healthz")
+def healthz():
+    return jsonify({"status": "ok", "version": AGENT_VERSION})
 
 # Custom PC names (optional) - Add your kids' PC names here
 CUSTOM_PC_NAMES = {
@@ -1069,11 +1104,12 @@ def index():
         apply_status_to_pc_info(discovered_pcs[ip], status, ip=ip)
         discovered_pcs[ip]['pending_sync'] = ip in PENDING_COMMANDS
 
+    parent_url = public_base_url(request.url_root)
     return render_template_string(INDEX_TEMPLATE,
                                   pcs=discovered_pcs,
                                   last_scan=last_scan_time,
-                                  child_install_command=child_install_command(request.url_root),
-                                  mac_child_install_command=mac_child_install_command(request.url_root))
+                                  child_install_command=child_install_command(parent_url),
+                                  mac_child_install_command=mac_child_install_command(parent_url))
 
 @app.route('/scan')
 def scan():
@@ -1296,7 +1332,7 @@ def agent_poll():
                 update = None
         else:
             _package, package_sha256 = agent_package()
-            public_base = os.environ.get("KID_PC_PUBLIC_URL", request.url_root).rstrip("/")
+            public_base = public_base_url(request.url_root)
             update = {
                 "version": AGENT_VERSION,
                 "url": f"{public_base}/api/agent/package/{AGENT_VERSION}",

@@ -1,0 +1,51 @@
+name: Docker server
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Dockerfile"
+      - "compose.yaml"
+      - "docker-entrypoint.sh"
+      - "gunicorn.conf.py"
+      - "requirements*.txt"
+      - "src/**"
+      - "static/**"
+      - "scripts/**"
+      - "tests/**"
+      - ".github/workflows/docker-server.yml"
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - "compose.yaml"
+      - "docker-entrypoint.sh"
+      - "gunicorn.conf.py"
+      - "requirements*.txt"
+      - "src/**"
+      - "static/**"
+      - "scripts/**"
+      - "tests/**"
+      - ".github/workflows/docker-server.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install test dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run server tests
+        run: pytest -q
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
+      - name: Build server image
+        run: docker build --tag kid-pc-monitor-server:test .
+

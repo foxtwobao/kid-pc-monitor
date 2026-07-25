@@ -1,0 +1,26 @@
+services:
+  server:
+    build:
+      context: .
+    image: kid-pc-monitor-server:latest
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    ports:
+      - "${KID_PC_BIND_ADDRESS:-0.0.0.0}:${KID_PC_HOST_PORT:-5000}:5000"
+    environment:
+      KID_PC_PANEL_PORT: "5000"
+      KID_PC_DATA_DIR: /data
+      KID_PC_PUBLIC_URL: "${KID_PC_PUBLIC_URL:-}"
+      KID_PC_TRUST_PROXY: "${KID_PC_TRUST_PROXY:-0}"
+      KID_PC_SERVER_THREADS: "${KID_PC_SERVER_THREADS:-4}"
+    volumes:
+      - kid-pc-monitor-data:/data
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+
+volumes:
+  kid-pc-monitor-data:

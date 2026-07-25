@@ -50,6 +50,52 @@ curl -fsSL https://raw.githubusercontent.com/foxtwobao/kid-pc-monitor/main/scrip
 
 Then open the web panel and copy the matching Windows or macOS child install command.
 
+### Docker Compose server
+
+The parent/server can run without installing Python on the host:
+
+```bash
+git clone https://github.com/foxtwobao/kid-pc-monitor.git
+cd kid-pc-monitor
+cp .env.example .env
+docker compose up -d --build
+docker compose ps
+```
+
+Open `http://SERVER-IP:5000`. The container generates persistent credentials on
+first start. Read them with:
+
+```bash
+docker compose exec server cat /data/panel.password
+docker compose exec server cat /data/pairing.token
+```
+
+The panel username is `admin`. Device secrets, profiles, desired policies,
+pending commands, and both credentials live in the named Docker volume
+`kid-pc-monitor-data` and survive image/container replacement.
+
+For an HTTPS reverse proxy, edit `.env`:
+
+```dotenv
+KID_PC_BIND_ADDRESS=127.0.0.1
+KID_PC_PUBLIC_URL=https://parent.example.com
+KID_PC_TRUST_PROXY=1
+```
+
+Then run `docker compose up -d` again. Keep Gunicorn at one worker: runtime
+device status and replay-protection nonces are process-local. Concurrency is
+provided by threads (`KID_PC_SERVER_THREADS`, default `4`).
+
+Upgrade with:
+
+```bash
+git pull --ff-only
+docker compose up -d --build
+```
+
+Detailed Docker and migration instructions are in
+[docs/DEPLOYMENT.zh-CN.md](docs/DEPLOYMENT.zh-CN.md#docker-compose-部署服务端).
+
 The parent installer starts the web panel in the background and exits. On Linux with systemd user services, it also enables autostart.
 
 It also generates a Basic Auth password for the human-facing panel and prints
