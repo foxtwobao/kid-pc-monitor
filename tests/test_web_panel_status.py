@@ -16,6 +16,7 @@ from src.web_panel import (
     save_pending_commands,
     save_device_secret,
     load_device_profiles,
+    monitored_user_candidates_from_status,
     DESIRED_POLICIES,
     load_desired_policies,
     save_desired_policies,
@@ -130,6 +131,17 @@ def test_exempt_users_are_not_monitoring_candidates():
         ["test", "DESKTOP\\hulei"],
         ["hulei"],
     ) == ["test"]
+
+
+def test_monitoring_candidates_deduplicate_domain_username_variants():
+    status = {
+        "policy": {"monitored_users": ["test"], "exempt_users": []},
+        "available_users": ["test"],
+        "state": {"usage_seconds_by_user": {"DESKTOP-Q9SMH91\\test": 60}},
+        "current_user": "DESKTOP-Q9SMH91\\test",
+    }
+
+    assert monitored_user_candidates_from_status(status) == ["test"]
 
 
 def test_today_usage_from_status_matches_monitored_domain_user():

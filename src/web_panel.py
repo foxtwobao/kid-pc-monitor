@@ -698,16 +698,13 @@ def monitored_user_candidates_from_status(status, fallback_users=None):
     current_user = status.get("current_user") if status else None
     if current_user:
         candidates.append(current_user)
-    return exclude_exempt_users(candidates, policy.get("exempt_users", []))
+    return dedupe_user_variants(
+        exclude_exempt_users(candidates, policy.get("exempt_users", []))
+    )
 
 
 def account_row_candidates_from_status(status, fallback_users=None):
-    candidates = []
-    for user in monitored_user_candidates_from_status(status, fallback_users):
-        if any(_name_matches(existing, user) for existing in candidates):
-            continue
-        candidates.append(user)
-    return candidates
+    return dedupe_user_variants(monitored_user_candidates_from_status(status, fallback_users))
 
 
 def _username_variants(username):
@@ -724,6 +721,15 @@ def _username_variants(username):
 
 def _name_matches(configured, actual):
     return bool(_username_variants(configured) & _username_variants(actual))
+
+
+def dedupe_user_variants(users):
+    deduplicated = []
+    for user in clean_user_list(users):
+        if any(_name_matches(existing, user) for existing in deduplicated):
+            continue
+        deduplicated.append(user)
+    return deduplicated
 
 
 def policy_has_monitoring(policy):
