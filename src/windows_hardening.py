@@ -59,7 +59,19 @@ Remove-NetFirewallRule -DisplayName "Kid PC Monitor (agent)" -ErrorAction Silent
 
 
 def remove_agent_firewall_rule() -> None:
-    run_powershell(remove_firewall_script())
+    subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", remove_firewall_script()],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    for rule_name in ("Kid PC Monitor Agent", "Kid PC Monitor (agent)"):
+        subprocess.run(
+            ["netsh.exe", "advfirewall", "firewall", "delete", "rule", f"name={rule_name}"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
 
 
 def service_recovery_command() -> list[str]:

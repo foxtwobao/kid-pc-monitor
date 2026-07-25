@@ -5,6 +5,7 @@ from src.windows_hardening import (
     acl_script,
     firewall_script,
     remove_firewall_script,
+    remove_agent_firewall_rule,
     service_recovery_command,
 )
 
@@ -41,3 +42,18 @@ def test_remove_firewall_script_removes_current_and_legacy_rules():
 
     assert 'Kid PC Monitor Agent' in script
     assert 'Kid PC Monitor (agent)' in script
+
+
+def test_remove_agent_firewall_rule_is_best_effort(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "src.windows_hardening.subprocess.run",
+        lambda command, **kwargs: calls.append((command, kwargs)) or type("Result", (), {"returncode": 1})(),
+    )
+
+    remove_agent_firewall_rule()
+
+    assert len(calls) == 3
+    assert all(call[1]["check"] is False for call in calls)
+    assert calls[1][0][-1] == "name=Kid PC Monitor Agent"
+    assert calls[2][0][-1] == "name=Kid PC Monitor (agent)"
