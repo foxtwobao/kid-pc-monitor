@@ -7,6 +7,14 @@ struct ProcessResult {
     var stderr: Data
 }
 
+private final class PipeDrain: @unchecked Sendable {
+    private(set) var data = Data()
+
+    func read(_ handle: FileHandle) {
+        data = handle.readDataToEndOfFile()
+    }
+}
+
 enum SystemCommands {
     static let cgSession = "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession"
 
@@ -19,11 +27,26 @@ enum SystemCommands {
         process.standardOutput = output
         process.standardError = error
         try process.run()
+
+        let drains = DispatchGroup()
+        let outputDrain = PipeDrain()
+        let errorDrain = PipeDrain()
+        drains.enter()
+        DispatchQueue.global().async {
+            outputDrain.read(output.fileHandleForReading)
+            drains.leave()
+        }
+        drains.enter()
+        DispatchQueue.global().async {
+            errorDrain.read(error.fileHandleForReading)
+            drains.leave()
+        }
         process.waitUntilExit()
+        drains.wait()
         let result = ProcessResult(
             status: process.terminationStatus,
-            stdout: output.fileHandleForReading.readDataToEndOfFile(),
-            stderr: error.fileHandleForReading.readDataToEndOfFile()
+            stdout: outputDrain.data,
+            stderr: errorDrain.data
         )
         if check, result.status != 0 { throw SystemCommandError.failed(executable, result.status) }
         return result
