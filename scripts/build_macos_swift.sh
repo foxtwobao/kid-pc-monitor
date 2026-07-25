@@ -12,7 +12,7 @@ rm -rf .build/macos-universal dist
 swift test
 swift build -c release --arch arm64 --arch x86_64 --scratch-path .build/macos-universal
 
-BINARY="$(find .build/macos-universal -type f -path '*/release/kidpc-monitor' | head -n 1)"
+BINARY="$(find .build/macos-universal -type f -iname 'kidpc-monitor' | head -n 1)"
 if [[ -z "$BINARY" ]]; then
     echo "Could not find the release executable." >&2
     exit 1
