@@ -2,7 +2,7 @@ import Foundation
 import KidPCMonitorCore
 
 enum AgentRuntime {
-    static let version = "0.4.5"
+    static let version = "0.4.6"
 
     static func run(pollSeconds: Int = 5) async throws -> Never {
         let core = try makeCore()
