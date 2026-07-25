@@ -168,11 +168,19 @@ function Set-KidPCMonitorInitialPolicy {
             $existingExemptUsers = @($policy.exempt_users)
             $policy.PSObject.Properties.Remove("exempt_users")
         }
-        $policy | Add-Member -NotePropertyName "exempt_users" -NotePropertyValue @(
+        $exemptUsers = @(
             $existingExemptUsers + $adminUsers |
                 Where-Object { $_ } |
                 Select-Object -Unique
         )
+        $exemptShortNames = @($exemptUsers | ForEach-Object { Get-KidPCMonitorShortUserName $_ })
+        $monitoredUsers = @(
+            $policy.monitored_users |
+                Where-Object { $exemptShortNames -notcontains (Get-KidPCMonitorShortUserName $_) }
+        )
+        $policy.PSObject.Properties.Remove("monitored_users")
+        $policy | Add-Member -NotePropertyName "monitored_users" -NotePropertyValue $monitoredUsers
+        $policy | Add-Member -NotePropertyName "exempt_users" -NotePropertyValue $exemptUsers
         $policy.policy_version = [int]$policy.policy_version + 1
         $policy.updated_at = [DateTimeOffset]::Now.ToString("o")
     } else {

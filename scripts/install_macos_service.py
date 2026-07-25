@@ -186,6 +186,12 @@ def update_initial_policy(hostname: str) -> None:
         }
         exemptions.update(admin_usernames())
         policy["exempt_users"] = sorted(exemptions)
+        exempt_names = {username.casefold() for username in exemptions}
+        policy["monitored_users"] = [
+            str(username).strip()
+            for username in policy.get("monitored_users", [])
+            if str(username).strip() and str(username).strip().casefold() not in exempt_names
+        ]
         policy["policy_version"] = max(0, int(policy.get("policy_version", 0))) + 1
         policy["updated_at"] = datetime.now().astimezone().isoformat()
     atomic_write_json(POLICY_PATH, policy)

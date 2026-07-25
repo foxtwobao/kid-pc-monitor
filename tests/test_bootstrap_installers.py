@@ -49,6 +49,7 @@ def test_child_bootstrap_installs_service_and_pairs_with_parent():
     assert "--pythonw" in script
     assert "Get-KidPCMonitorSelectableUsers" in script
     assert "available_users" in script
+    assert "$exemptShortNames -notcontains" in script
     assert "Read-Host" not in script
     assert "Select the Windows user to monitor" not in script
     assert "scripts\\install_service.py" in script

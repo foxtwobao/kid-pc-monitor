@@ -72,6 +72,22 @@ def test_reinstall_preserves_users_and_existing_limit(tmp_path, monkeypatch):
     assert policy["policy_version"] == 2
 
 
+def test_reinstall_removes_admin_from_monitored_users(tmp_path, monkeypatch):
+    monkeypatch.setattr(install_macos_service, "admin_usernames", lambda: {"parent"})
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps({
+        **install_macos_service.initial_policy("kid-mac"),
+        "monitored_users": ["kid", "parent"],
+    }), encoding="utf-8")
+    monkeypatch.setattr(install_macos_service, "POLICY_PATH", policy_path)
+
+    install_macos_service.update_initial_policy("kid-mac")
+
+    policy = json.loads(policy_path.read_text(encoding="utf-8"))
+    assert policy["monitored_users"] == ["kid"]
+    assert policy["exempt_users"] == ["parent"]
+
+
 def test_macos_agent_config_preserves_device_id(tmp_path, monkeypatch):
     device_id_path = tmp_path / "device.id"
     server_url_path = tmp_path / "server.url"
