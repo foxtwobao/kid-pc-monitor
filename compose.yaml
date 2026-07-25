@@ -2,7 +2,7 @@ services:
   server:
     build:
       context: .
-    image: kid-pc-monitor-server:latest
+    image: "${KID_PC_IMAGE:-foxtwobao/kid-pc-monitor:latest}"
     restart: unless-stopped
     read_only: true
     security_opt:

@@ -43,7 +43,8 @@ Web 首页会分别显示 Windows 和 macOS 孩子端安装命令，可以直接
 git clone https://github.com/foxtwobao/kid-pc-monitor.git
 cd kid-pc-monitor
 cp .env.example .env
-docker compose up -d --build
+docker compose pull
+docker compose up -d --no-build
 docker compose ps
 ```
 
@@ -52,6 +53,16 @@ docker compose ps
 ```text
 http://<服务端IP>:5000
 ```
+
+GitHub Actions 会自动向 Docker Hub 发布：
+
+```text
+foxtwobao/kid-pc-monitor:latest
+foxtwobao/kid-pc-monitor:sha-<提交号>
+```
+
+镜像同时支持 `linux/amd64` 和 `linux/arm64`。需要验证本地源码而不是使用
+Docker Hub 镜像时，执行 `docker compose up -d --build`。
 
 容器首次启动会自动生成面板密码和配对 token。用户名固定为 `admin`：
 
@@ -120,7 +131,8 @@ docker compose up -d
 
 ```bash
 systemctl --user stop kid-pc-monitor.service
-docker compose up -d --build
+docker compose pull
+docker compose up -d --no-build
 ```
 
 把旧目录中的持久化文件复制进容器卷，再修正所有权：
@@ -146,7 +158,8 @@ systemctl --user disable kid-pc-monitor.service
 
 ```bash
 git pull --ff-only
-docker compose up -d --build
+docker compose pull
+docker compose up -d --no-build
 ```
 
 Gunicorn 必须保持单 worker，因为在线状态和防重放 nonce 当前保存在进程内。

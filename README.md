@@ -58,7 +58,8 @@ The parent/server can run without installing Python on the host:
 git clone https://github.com/foxtwobao/kid-pc-monitor.git
 cd kid-pc-monitor
 cp .env.example .env
-docker compose up -d --build
+docker compose pull
+docker compose up -d --no-build
 docker compose ps
 ```
 
@@ -73,6 +74,11 @@ docker compose exec server cat /data/pairing.token
 The panel username is `admin`. Device secrets, profiles, desired policies,
 pending commands, and both credentials live in the named Docker volume
 `kid-pc-monitor-data` and survive image/container replacement.
+
+GitHub Actions publishes `foxtwobao/kid-pc-monitor:latest` plus an immutable
+`sha-<commit>` tag to Docker Hub for both `linux/amd64` and `linux/arm64`.
+Use `docker compose up -d --build` when you intentionally want to build the
+checked-out source locally instead.
 
 For an HTTPS reverse proxy, edit `.env`:
 
@@ -90,7 +96,8 @@ Upgrade with:
 
 ```bash
 git pull --ff-only
-docker compose up -d --build
+docker compose pull
+docker compose up -d --no-build
 ```
 
 Detailed Docker and migration instructions are in

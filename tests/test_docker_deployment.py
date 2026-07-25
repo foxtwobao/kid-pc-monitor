@@ -22,6 +22,7 @@ def test_compose_persists_server_state_and_exposes_panel():
     assert "read_only: true" in compose
     assert "no-new-privileges:true" in compose
     assert "- ALL" in compose
+    assert "foxtwobao/kid-pc-monitor:latest" in compose
 
 
 def test_container_entrypoint_generates_persistent_credentials():
@@ -31,3 +32,16 @@ def test_container_entrypoint_generates_persistent_credentials():
     assert "panel.password" in entrypoint
     assert "secrets.token_urlsafe" in entrypoint
     assert 'chmod 600 "$PAIRING_TOKEN_FILE" "$PANEL_PASSWORD_FILE"' in entrypoint
+
+
+def test_github_action_pushes_multi_platform_dockerhub_image():
+    workflow = Path(".github/workflows/docker-server.yml").read_text(encoding="utf-8")
+
+    assert "docker/login-action@v4" in workflow
+    assert "secrets.DOCKERHUB_USERNAME" in workflow
+    assert "secrets.DOCKERHUB_TOKEN" in workflow
+    assert "docker/build-push-action@v7" in workflow
+    assert "linux/amd64,linux/arm64" in workflow
+    assert "push: true" in workflow
+    assert "type=raw,value=latest" in workflow
+    assert "type=sha,prefix=sha-" in workflow
