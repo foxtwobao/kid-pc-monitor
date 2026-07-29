@@ -13,7 +13,7 @@ from src.agent_polling import AgentPoller, run_polling_loop
 from src.agent_update import silent_update_handler
 from src.event_log import append_event
 from src.helper_ipc import append_command, clear_command_file
-from src.kid_service import KidServiceCore
+from src.kid_service import KidServiceCore, continuous_uptime
 from src.macos_paths import (
     COMMAND_RESULTS_PATH,
     DEVICE_ID_PATH,
@@ -53,6 +53,8 @@ def build_core() -> KidServiceCore:
         session_locker=lock_active_session,
         shutdown_sender=schedule_shutdown,
         event_logger=lambda event_type, data: append_event(EVENT_LOG_PATH, event_type, data),
+        monotonic_provider=continuous_uptime,
+        require_trusted_time=True,
     )
 
 
@@ -65,6 +67,8 @@ def build_poller(core: KidServiceCore) -> AgentPoller:
         handlers=core.handlers(),
         update_handler=silent_update_handler(PROGRAM_DIR),
         result_path=COMMAND_RESULTS_PATH,
+        now=core.trusted_unix_time,
+        time_handler=core.synchronize_time,
     )
 
 

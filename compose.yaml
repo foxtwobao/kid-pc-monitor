@@ -17,6 +17,7 @@ services:
       KID_PC_PUBLIC_URL: "${KID_PC_PUBLIC_URL:-}"
       KID_PC_TRUST_PROXY: "${KID_PC_TRUST_PROXY:-0}"
       KID_PC_SERVER_THREADS: "${KID_PC_SERVER_THREADS:-4}"
+      KID_PC_TIMEZONE: "${KID_PC_TIMEZONE:-UTC}"
     volumes:
       - kid-pc-monitor-data:/data
     tmpfs:

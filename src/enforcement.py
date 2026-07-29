@@ -115,3 +115,28 @@ def evaluate_policy(
             return EnforcementDecision(False, None, min(matching_warnings))
 
     return EnforcementDecision(False, None, None)
+
+
+def evaluate_policy_without_trusted_time(
+    policy: Policy,
+    state: AgentState,
+    username: str,
+) -> EnforcementDecision:
+    if state.active_lock_reason == "manual":
+        return EnforcementDecision(True, "manual", None)
+    if not user_is_monitored(policy, username):
+        return EnforcementDecision(False, None, None)
+    if state.temporary_unlock_until is not None or policy.bedtime_windows:
+        return EnforcementDecision(True, "untrusted_time", None)
+    if policy.daily_limit_minutes is not None:
+        remaining_minutes = remaining_daily_limit_minutes(policy, state, username)
+        if remaining_minutes is not None and remaining_minutes <= 0:
+            return EnforcementDecision(True, "daily_limit", None)
+        remaining_minutes = max(1, remaining_minutes or 0)
+        matching_warnings = [
+            warning for warning in sorted(policy.warning_minutes, reverse=True)
+            if remaining_minutes <= warning
+        ]
+        if matching_warnings:
+            return EnforcementDecision(False, None, min(matching_warnings))
+    return EnforcementDecision(False, None, None)

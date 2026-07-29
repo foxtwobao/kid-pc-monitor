@@ -6,10 +6,23 @@ import os
 from pathlib import Path
 import time
 from typing import Callable
+import uuid
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from src.enforcement import evaluate_policy, remaining_daily_limit_minutes, user_is_monitored
+from src.enforcement import (
+    evaluate_policy,
+    evaluate_policy_without_trusted_time,
+    remaining_daily_limit_minutes,
+    user_is_monitored,
+)
 from src.policy import BedtimeWindow, Policy
 from src.state_store import AgentState, StateStore, atomic_write_json
+
+
+def continuous_uptime() -> float:
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
 
 
 class KidServiceCore:
@@ -24,6 +37,10 @@ class KidServiceCore:
         session_locker: Callable[[list[str]], None] | None = None,
         shutdown_sender: Callable[[int], None] | None = None,
         event_logger: Callable[[str, dict], None] | None = None,
+        monotonic_provider: Callable[[], float] | None = None,
+        maximum_usage_tick_interval: float = 60,
+        require_trusted_time: bool = False,
+        runtime_session_id: str | None = None,
     ):
         self.policy_path = Path(policy_path)
         self.state_store = StateStore(state_path)
@@ -34,12 +51,87 @@ class KidServiceCore:
         self.session_locker = session_locker or (lambda _users: None)
         self.shutdown_sender = shutdown_sender or self.default_shutdown_sender
         self.event_logger = event_logger or (lambda _event_type, _data: None)
-        self.state = self.state_store.load()
+        self.monotonic_provider = monotonic_provider
+        self.maximum_usage_tick_interval = maximum_usage_tick_interval
+        self.require_trusted_time = require_trusted_time
+        self.runtime_session_id = runtime_session_id or uuid.uuid4().hex
+        self.state = self.state_store.load(rollover=not require_trusted_time)
         self.sent_warnings: set[int] = set()
-        self.last_tick_at: datetime | None = None
+        self.last_tick_at: float | None = None
         self.last_tick_username: str | None = None
         self.last_remaining_minutes: int | None = None
         self.remaining_was_limited = False
+        if require_trusted_time and monotonic_provider is None:
+            raise ValueError("monotonic_provider is required when trusted time is enforced")
+
+    @property
+    def has_trusted_time(self) -> bool:
+        return self.trusted_now() is not None
+
+    def trusted_now(self) -> datetime | None:
+        if self.monotonic_provider is None:
+            return None
+        server_time = self.state.trusted_server_time
+        anchor_uptime = self.state.trusted_uptime_seconds
+        timezone_name = self.state.trusted_timezone
+        if server_time is None or anchor_uptime is None or not timezone_name:
+            return None
+        if self.state.trusted_session_id != self.runtime_session_id:
+            return None
+        uptime = float(self.monotonic_provider())
+        if uptime < anchor_uptime:
+            return None
+        try:
+            timezone = ZoneInfo(timezone_name)
+        except ZoneInfoNotFoundError:
+            return None
+        return datetime.fromtimestamp(server_time + uptime - anchor_uptime, tz=timezone)
+
+    def trusted_unix_time(self) -> int | None:
+        now = self.trusted_now()
+        return int(now.timestamp()) if now is not None else None
+
+    def synchronize_time(self, server_time: int, timezone_name: str) -> None:
+        if self.monotonic_provider is None:
+            raise ValueError("monotonic clock is required for trusted time")
+        try:
+            ZoneInfo(timezone_name)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("invalid trusted timezone") from exc
+        uptime = float(self.monotonic_provider())
+        self.replace_state(
+            trusted_server_time=int(server_time),
+            trusted_uptime_seconds=uptime,
+            trusted_timezone=timezone_name,
+            trusted_session_id=self.runtime_session_id,
+        )
+        now = self.trusted_now()
+        if now is None:
+            raise ValueError("trusted time anchor is unavailable")
+        previous_date = self.state.current_date
+        self.state = self.state.for_today(now.date().isoformat())
+        if self.state.current_date != previous_date:
+            self.last_tick_at = None
+            self.last_tick_username = None
+        self.state_store.save(self.state)
+
+    def effective_now(self) -> datetime | None:
+        if self.require_trusted_time:
+            return self.trusted_now()
+        return self.now_provider()
+
+    def command_now(self) -> datetime:
+        now = self.effective_now()
+        if now is None:
+            raise ValueError("trusted time is unavailable")
+        return now
+
+    def tick_time(self, now: datetime | None) -> float:
+        if self.monotonic_provider is not None:
+            return float(self.monotonic_provider())
+        if now is None:
+            return continuous_uptime()
+        return now.timestamp()
 
     @staticmethod
     def default_shutdown_sender(seconds: int) -> None:
@@ -66,7 +158,7 @@ class KidServiceCore:
             warning_minutes=[10],
             temporary_extensions={},
             parent_panel_allowed_ips=[],
-            updated_at=self.now_provider().isoformat(),
+            updated_at=self.command_now().isoformat(),
         )
 
     def next_policy(self, **changes) -> Policy:
@@ -74,7 +166,7 @@ class KidServiceCore:
         data = current.to_dict()
         data.update(changes)
         data["policy_version"] = current.policy_version + 1
-        data["updated_at"] = self.now_provider().isoformat()
+        data["updated_at"] = self.command_now().isoformat()
         return Policy.from_dict(data)
 
     def lock_targets(self, policy: Policy | None, username: str) -> list[str]:
@@ -97,19 +189,27 @@ class KidServiceCore:
         policy = self.load_policy()
         if policy is None:
             return
-        now = self.now_provider()
-        today = now.date().isoformat()
-        if self.state.current_date < today:
-            self.state = self.state.for_today(today)
+        now = self.effective_now()
+        if now is not None:
+            today = now.date().isoformat()
+            if self.require_trusted_time or self.state.current_date < today:
+                self.state = self.state.for_today(today)
+        else:
+            self.state = self.state.repair_impossible_usage()
+        tick_time = self.tick_time(now)
         username = self.username_provider()
         if not username:
             self.last_tick_at = None
             self.last_tick_username = None
             self.state_store.save(self.state)
             return
-        self.account_usage(username, now)
+        self.account_usage(username, tick_time)
         self.send_remaining_if_changed(policy, username)
-        decision = evaluate_policy(policy, self.state, username, now)
+        decision = (
+            evaluate_policy(policy, self.state, username, now)
+            if now is not None
+            else evaluate_policy_without_trusted_time(policy, self.state, username)
+        )
         if decision.should_lock:
             if decision.reason == "manual" and not self.policy_has_targets(policy):
                 self.helper_clearer()
@@ -149,18 +249,20 @@ class KidServiceCore:
         self.remaining_was_limited = True
         self.helper_sender({"type": "remaining", "minutes": remaining_minutes, "users": [username]})
 
-    def account_usage(self, username: str, now: datetime) -> None:
+    def account_usage(self, username: str, tick_time: float) -> None:
         if self.last_tick_at is None or self.last_tick_username != username:
-            self.last_tick_at = now
+            self.last_tick_at = tick_time
             self.last_tick_username = username
             return
-        elapsed_seconds = int((now - self.last_tick_at).total_seconds())
-        self.last_tick_at = now
+        elapsed_seconds = tick_time - self.last_tick_at
+        self.last_tick_at = tick_time
         self.last_tick_username = username
-        if elapsed_seconds <= 0:
+        if elapsed_seconds <= 0 or elapsed_seconds > self.maximum_usage_tick_interval:
+            if elapsed_seconds > self.maximum_usage_tick_interval:
+                self.event_logger("usage.interval_discarded", {"seconds": int(elapsed_seconds)})
             return
         usage = dict(self.state.usage_seconds_by_user)
-        usage[username] = usage.get(username, 0) + elapsed_seconds
+        usage[username] = usage.get(username, 0) + int(elapsed_seconds)
         self.replace_state(usage_seconds_by_user=usage)
 
     def request_lock(self, reason: str, users: list[str] | None = None) -> bool:
@@ -184,6 +286,7 @@ class KidServiceCore:
             "policy": policy.to_dict() if policy else None,
             "state": self.state.to_dict(),
             "current_user": self.username_provider(),
+            "time_trusted": self.has_trusted_time,
         }
 
     def handle_apply_policy(self, body: dict) -> dict:
@@ -234,7 +337,7 @@ class KidServiceCore:
         return response
 
     def temporary_unlock_deadline(self, body: dict) -> datetime:
-        now = self.now_provider()
+        now = self.command_now()
         if "minutes" in body:
             minutes = int(body["minutes"])
             if minutes < 1:

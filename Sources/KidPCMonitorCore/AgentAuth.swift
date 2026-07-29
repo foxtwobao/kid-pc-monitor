@@ -48,9 +48,11 @@ public enum AgentAuth {
         secret: Data,
         now: Int64 = Int64(Date().timeIntervalSince1970),
         nonceStore: NonceStore,
-        maxSkewSeconds: Int64 = 300
+        maxSkewSeconds: Int64? = 300
     ) throws -> JSONValue {
-        guard abs(now - envelope.timestamp) <= maxSkewSeconds else { throw AgentAuthError.staleTimestamp }
+        if let maxSkewSeconds, abs(now - envelope.timestamp) > maxSkewSeconds {
+            throw AgentAuthError.staleTimestamp
+        }
         let expected = try signature(
             body: envelope.body,
             secret: secret,

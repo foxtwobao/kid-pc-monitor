@@ -65,6 +65,33 @@ public enum Enforcement {
         return EnforcementDecision(shouldLock: false, reason: nil, warningMinutes: nil)
     }
 
+    public static func evaluateWithoutTrustedTime(
+        policy: Policy,
+        state: AgentState,
+        username: String
+    ) -> EnforcementDecision {
+        if state.activeLockReason == "manual" {
+            return EnforcementDecision(shouldLock: true, reason: "manual", warningMinutes: nil)
+        }
+        guard userIsMonitored(policy: policy, username: username) else {
+            return EnforcementDecision(shouldLock: false, reason: nil, warningMinutes: nil)
+        }
+        if state.temporaryUnlockUntil != nil || !policy.bedtimeWindows.isEmpty {
+            return EnforcementDecision(shouldLock: true, reason: "untrusted_time", warningMinutes: nil)
+        }
+        if policy.dailyLimitMinutes != nil {
+            let remaining = remainingDailyLimitMinutes(policy: policy, state: state, username: username) ?? 0
+            if remaining <= 0 {
+                return EnforcementDecision(shouldLock: true, reason: "daily_limit", warningMinutes: nil)
+            }
+            let warnings = policy.warningMinutes.sorted(by: >).filter { remaining <= $0 }
+            if let warning = warnings.min() {
+                return EnforcementDecision(shouldLock: false, reason: nil, warningMinutes: warning)
+            }
+        }
+        return EnforcementDecision(shouldLock: false, reason: nil, warningMinutes: nil)
+    }
+
     public static func usernameVariants(_ username: String) -> Set<String> {
         let normalized = username.trimmingCharacters(in: .whitespacesAndNewlines)
         var variants: Set<String> = [normalized, normalized.lowercased()]

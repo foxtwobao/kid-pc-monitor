@@ -16,6 +16,10 @@ class AgentState:
     unsent_event_cursor: int
     helper_last_seen_at: str | None
     temporary_unlock_until: str | None = None
+    trusted_server_time: int | None = None
+    trusted_uptime_seconds: float | None = None
+    trusted_timezone: str | None = None
+    trusted_session_id: str | None = None
 
     @classmethod
     def default(cls) -> "AgentState":
@@ -27,6 +31,10 @@ class AgentState:
             unsent_event_cursor=0,
             helper_last_seen_at=None,
             temporary_unlock_until=None,
+            trusted_server_time=None,
+            trusted_uptime_seconds=None,
+            trusted_timezone=None,
+            trusted_session_id=None,
         )
 
     @classmethod
@@ -39,6 +47,18 @@ class AgentState:
             unsent_event_cursor=int(data.get("unsent_event_cursor", 0)),
             helper_last_seen_at=data.get("helper_last_seen_at"),
             temporary_unlock_until=data.get("temporary_unlock_until"),
+            trusted_server_time=(
+                int(data["trusted_server_time"])
+                if data.get("trusted_server_time") is not None
+                else None
+            ),
+            trusted_uptime_seconds=(
+                float(data["trusted_uptime_seconds"])
+                if data.get("trusted_uptime_seconds") is not None
+                else None
+            ),
+            trusted_timezone=data.get("trusted_timezone"),
+            trusted_session_id=data.get("trusted_session_id"),
         )
 
     def to_dict(self) -> dict:
@@ -47,7 +67,7 @@ class AgentState:
     def for_today(self, today: str | None = None) -> "AgentState":
         today_value = today or date.today().isoformat()
         if self.current_date == today_value:
-            return self
+            return self.repair_impossible_usage()
         return AgentState(
             current_date=today_value,
             usage_seconds_by_user={},
@@ -56,18 +76,34 @@ class AgentState:
             unsent_event_cursor=self.unsent_event_cursor,
             helper_last_seen_at=None,
             temporary_unlock_until=None,
+            trusted_server_time=self.trusted_server_time,
+            trusted_uptime_seconds=self.trusted_uptime_seconds,
+            trusted_timezone=self.trusted_timezone,
+            trusted_session_id=self.trusted_session_id,
         )
+
+    def repair_impossible_usage(self) -> "AgentState":
+        values = list(self.usage_seconds_by_user.values())
+        if all(value >= 0 for value in values) and sum(values) <= 25 * 60 * 60:
+            return self
+        data = self.to_dict()
+        data["usage_seconds_by_user"] = {}
+        return AgentState.from_dict(data)
 
 
 class StateStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
 
-    def load(self) -> AgentState:
+    def load(self, rollover: bool = True) -> AgentState:
         if not self.path.exists():
             return AgentState.default()
         with self.path.open("r", encoding="utf-8-sig") as handle:
-            return AgentState.from_dict(json.load(handle)).for_today()
+            stored = AgentState.from_dict(json.load(handle))
+        current = stored.for_today() if rollover else stored.repair_impossible_usage()
+        if current != stored:
+            self.save(current)
+        return current
 
     def save(self, state: AgentState) -> None:
         atomic_write_json(self.path, state.to_dict())

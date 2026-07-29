@@ -33,6 +33,21 @@ def test_rejects_stale_timestamp():
         verify_message(envelope, secret, now=2000, nonce_store=NonceStore(), max_skew_seconds=60)
 
 
+def test_can_verify_time_bootstrap_without_local_clock():
+    secret = b"dev-secret"
+    envelope = sign_message({"challenge": "a" * 32}, secret, now=1, nonce="bootstrap")
+
+    body = verify_message(
+        envelope,
+        secret,
+        now=2_000_000_000,
+        nonce_store=NonceStore(),
+        max_skew_seconds=None,
+    )
+
+    assert body == {"challenge": "a" * 32}
+
+
 def test_rejects_tampered_body():
     secret = b"dev-secret"
     envelope = sign_message({"command": "status"}, secret, now=int(time.time()), nonce="abc")

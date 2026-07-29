@@ -1,5 +1,10 @@
 import Foundation
 
+private struct TrustedTimeContext {
+    let now: Date
+    let calendar: Calendar
+}
+
 public final class KidServiceCore {
     public typealias HelperSender = (JSONValue) throws -> Void
     public typealias SessionLocker = ([String]) throws -> Void
@@ -16,16 +21,20 @@ public final class KidServiceCore {
     private let eventLogger: EventLogger
     private let lockRetryInterval: TimeInterval
     private let stateSaveInterval: TimeInterval
+    private let uptimeProvider: () -> TimeInterval
+    private let maximumUsageTickInterval: TimeInterval
+    private let requireTrustedTime: Bool
+    private let runtimeSessionID: String
 
     public private(set) var state: AgentState
     private var persistedState: AgentState
-    private var lastStateSaveAt: Date
+    private var lastStateSaveUptime: TimeInterval
     private var sentWarnings = Set<Int>()
-    private var lastTickAt: Date?
+    private var lastUsageTickUptime: TimeInterval?
     private var lastTickUsername: String?
     private var lastRemainingMinutes: Int?
     private var remainingWasLimited = false
-    private var lastLockRequestAt: Date?
+    private var lastLockRequestUptime: TimeInterval?
     private var lastLockReason: String?
 
     public init(
@@ -39,7 +48,11 @@ public final class KidServiceCore {
         shutdownSender: @escaping (Int) throws -> Void = { _ in },
         eventLogger: @escaping EventLogger = { _, _ in },
         lockRetryInterval: TimeInterval = 30,
-        stateSaveInterval: TimeInterval = 30
+        stateSaveInterval: TimeInterval = 30,
+        uptimeProvider: @escaping () -> TimeInterval = ContinuousUptime.now,
+        maximumUsageTickInterval: TimeInterval = 60,
+        requireTrustedTime: Bool = false,
+        runtimeSessionID: String = UUID().uuidString
     ) throws {
         self.policyURL = policyURL
         self.stateStore = StateStore(url: stateURL)
@@ -52,11 +65,40 @@ public final class KidServiceCore {
         self.eventLogger = eventLogger
         self.lockRetryInterval = lockRetryInterval
         self.stateSaveInterval = stateSaveInterval
-        let now = nowProvider()
-        let loadedState = try stateStore.load(now: now)
+        self.uptimeProvider = uptimeProvider
+        self.maximumUsageTickInterval = maximumUsageTickInterval
+        self.requireTrustedTime = requireTrustedTime
+        self.runtimeSessionID = runtimeSessionID
+        let loadedState = try stateStore.load(now: requireTrustedTime ? nil : nowProvider())
         state = loadedState
         persistedState = loadedState
-        lastStateSaveAt = now
+        lastStateSaveUptime = uptimeProvider()
+    }
+
+    public var hasTrustedTime: Bool {
+        trustedTimeContext(uptime: uptimeProvider()) != nil
+    }
+
+    public func trustedUnixTime() -> Int64? {
+        guard let context = trustedTimeContext(uptime: uptimeProvider()) else { return nil }
+        return Int64(context.now.timeIntervalSince1970)
+    }
+
+    public func synchronizeTime(serverTime: Int64, timezone: String) throws {
+        guard TimeZone(identifier: timezone) != nil else { throw ServiceError.invalidTrustedTimezone }
+        let uptime = uptimeProvider()
+        let wasTrusted = trustedTimeContext(uptime: uptime) != nil
+        state.trustedServerTime = serverTime
+        state.trustedUptimeSeconds = uptime
+        state.trustedTimezone = timezone
+        state.trustedSessionID = runtimeSessionID
+        let previousDate = state.currentDate
+        guard let context = trustedTimeContext(uptime: uptime) else { throw ServiceError.untrustedTime }
+        state = state.forToday(context.now, calendar: context.calendar)
+        if state.currentDate != previousDate {
+            resetUsageBaseline()
+        }
+        try persistState(force: !wasTrusted)
     }
 
     public func loadPolicy() throws -> Policy? {
@@ -71,33 +113,49 @@ public final class KidServiceCore {
 
     public func tick() throws {
         guard let policy = try loadPolicy() else { return }
-        let now = nowProvider()
-        state = state.forToday(now)
+        let uptime = uptimeProvider()
+        let timeContext = effectiveTimeContext(uptime: uptime)
+        let previousDate = state.currentDate
+        if let timeContext {
+            state = state.forToday(timeContext.now, calendar: timeContext.calendar)
+        } else {
+            state = state.repairingImpossibleUsage()
+        }
+        if state.currentDate != previousDate {
+            resetUsageBaseline()
+        }
         let username = usernameProvider()
         guard !username.isEmpty else {
-            lastTickAt = nil
-            lastTickUsername = nil
-            lastLockRequestAt = nil
+            resetUsageBaseline()
+            lastLockRequestUptime = nil
             lastLockReason = nil
-            try persistState(now: now)
+            try persistState()
             return
         }
-        accountUsage(username: username, now: now)
+        accountUsage(username: username, uptime: uptime)
         try sendRemainingIfChanged(policy: policy, username: username)
         let previousActiveLockReason = state.activeLockReason
-        let decision = try Enforcement.evaluate(policy: policy, state: state, username: username, now: now)
+        let decision = try timeContext.map {
+            try Enforcement.evaluate(
+                policy: policy,
+                state: state,
+                username: username,
+                now: $0.now,
+                calendar: $0.calendar
+            )
+        } ?? Enforcement.evaluateWithoutTrustedTime(policy: policy, state: state, username: username)
         if decision.shouldLock {
             if decision.reason == "manual", !policyHasTargets(policy) {
                 try helperClearer()
                 state.activeLockReason = nil
                 state.lastPolicyVersion = policy.policyVersion
                 resetLockRequest()
-                try persistState(now: now, force: true)
+                try persistState(force: true)
                 return
             }
             let users = decision.reason == "manual" ? lockTargets(policy: policy, username: username) : [username]
             let reason = decision.reason ?? "unknown"
-            if shouldRequestLock(reason: reason, now: now) {
+            if shouldRequestLock(reason: reason, uptime: uptime) {
                 try requestLock(reason: reason, users: users)
             }
             if state.activeLockReason != decision.reason {
@@ -112,7 +170,7 @@ public final class KidServiceCore {
                 "users": .array([.string(username)]),
             ]))
         } else if state.activeLockReason == "manual" {
-            if shouldRequestLock(reason: "manual", now: now) {
+            if shouldRequestLock(reason: "manual", uptime: uptime) {
                 try requestLock(reason: "manual", users: lockTargets(policy: policy, username: username))
             }
         } else if state.activeLockReason != nil {
@@ -121,7 +179,7 @@ public final class KidServiceCore {
             state.lastPolicyVersion = policy.policyVersion
             resetLockRequest()
         }
-        try persistState(now: now, force: state.activeLockReason != previousActiveLockReason)
+        try persistState(force: state.activeLockReason != previousActiveLockReason)
     }
 
     public func status() throws -> JSONValue {
@@ -131,6 +189,7 @@ public final class KidServiceCore {
             "policy": try policy.map(JSONValue.encode) ?? .null,
             "state": try JSONValue.encode(state),
             "current_user": .string(usernameProvider()),
+            "time_trusted": .bool(hasTrustedTime),
         ])
     }
 
@@ -225,7 +284,7 @@ public final class KidServiceCore {
     private func nextPolicy() throws -> Policy {
         var policy = try loadPolicy() ?? Policy(deviceID: "local-device", policyVersion: 0, dailyLimitMinutes: nil)
         policy.policyVersion += 1
-        policy.updatedAt = ISO8601.string(nowProvider())
+        policy.updatedAt = ISO8601.string(try commandTimeContext().now)
         return policy
     }
 
@@ -261,7 +320,7 @@ public final class KidServiceCore {
 
     private func requestLock(reason: String, users: [String]) throws {
         guard !users.isEmpty else { return }
-        lastLockRequestAt = nowProvider()
+        lastLockRequestUptime = uptimeProvider()
         lastLockReason = reason
         try helperSender(.object([
             "type": .string("lock"),
@@ -272,35 +331,48 @@ public final class KidServiceCore {
         catch { eventLogger("lock.session_locker_failed", .object(["error": .string(String(describing: error))])) }
     }
 
-    private func shouldRequestLock(reason: String, now: Date) -> Bool {
-        guard lastLockReason == reason, let lastLockRequestAt else { return true }
-        return now.timeIntervalSince(lastLockRequestAt) >= lockRetryInterval
+    private func shouldRequestLock(reason: String, uptime: TimeInterval) -> Bool {
+        guard lastLockReason == reason, let lastLockRequestUptime else { return true }
+        return uptime - lastLockRequestUptime >= lockRetryInterval
     }
 
     private func resetLockRequest() {
-        lastLockRequestAt = nil
+        lastLockRequestUptime = nil
         lastLockReason = nil
     }
 
-    private func persistState(now: Date? = nil, force: Bool = false) throws {
+    private func persistState(force: Bool = false) throws {
         guard state != persistedState else { return }
-        let timestamp = now ?? nowProvider()
-        guard force || timestamp.timeIntervalSince(lastStateSaveAt) >= stateSaveInterval else { return }
+        let uptime = uptimeProvider()
+        guard force || uptime - lastStateSaveUptime >= stateSaveInterval else { return }
         try stateStore.save(state)
         persistedState = state
-        lastStateSaveAt = timestamp
+        lastStateSaveUptime = uptime
     }
 
-    private func accountUsage(username: String, now: Date) {
-        guard let previous = lastTickAt, lastTickUsername == username else {
-            lastTickAt = now
+    private func accountUsage(username: String, uptime: TimeInterval) {
+        guard let previous = lastUsageTickUptime, lastTickUsername == username else {
+            lastUsageTickUptime = uptime
             lastTickUsername = username
             return
         }
-        lastTickAt = now
+        lastUsageTickUptime = uptime
         lastTickUsername = username
-        let elapsed = Int(now.timeIntervalSince(previous))
-        if elapsed > 0 { state.usageSecondsByUser[username, default: 0] += elapsed }
+        let elapsed = uptime - previous
+        guard elapsed.isFinite, elapsed > 0, elapsed <= maximumUsageTickInterval else {
+            if elapsed.isFinite, elapsed > maximumUsageTickInterval {
+                eventLogger("usage.interval_discarded", .object([
+                    "seconds": .integer(Int64(elapsed.rounded(.down))),
+                ]))
+            }
+            return
+        }
+        state.usageSecondsByUser[username, default: 0] += Int(elapsed)
+    }
+
+    private func resetUsageBaseline() {
+        lastUsageTickUptime = nil
+        lastTickUsername = nil
     }
 
     private func sendRemainingIfChanged(policy: Policy, username: String) throws {
@@ -324,15 +396,16 @@ public final class KidServiceCore {
     }
 
     private func temporaryUnlockDeadline(_ body: [String: JSONValue]) throws -> Date {
-        let now = nowProvider()
+        let context = try commandTimeContext()
+        let now = context.now
         if let minutes = body["minutes"]?.intValue {
-            guard minutes >= 1, let deadline = Calendar.current.date(byAdding: .minute, value: minutes, to: now) else {
+            guard minutes >= 1, let deadline = context.calendar.date(byAdding: .minute, value: minutes, to: now) else {
                 throw ServiceError.invalidTemporaryUnlock
             }
             return deadline
         }
         if body["until"]?.stringValue == "bedtime", let policy = try loadPolicy() {
-            let calendar = Calendar.current
+            let calendar = context.calendar
             let deadlines = policy.bedtimeWindows.compactMap { window -> Date? in
                 guard let clock = try? ClockTime(window.start) else { return nil }
                 return calendar.date(bySettingHour: clock.minutes / 60, minute: clock.minutes % 60, second: 0, of: now)
@@ -340,9 +413,36 @@ public final class KidServiceCore {
             if let deadline = deadlines.min() { return deadline }
         }
         if body["until"]?.stringValue == "bedtime" || body["until"]?.stringValue == "end_of_day" {
-            return Calendar.current.date(bySettingHour: 23, minute: 59, second: 59, of: now) ?? now
+            return context.calendar.date(bySettingHour: 23, minute: 59, second: 59, of: now) ?? now
         }
         throw ServiceError.invalidTemporaryUnlock
+    }
+
+    private func effectiveTimeContext(uptime: TimeInterval) -> TrustedTimeContext? {
+        if requireTrustedTime {
+            return trustedTimeContext(uptime: uptime)
+        }
+        return TrustedTimeContext(now: nowProvider(), calendar: .current)
+    }
+
+    private func trustedTimeContext(uptime: TimeInterval) -> TrustedTimeContext? {
+        guard let serverTime = state.trustedServerTime,
+              let anchorUptime = state.trustedUptimeSeconds,
+              let timezoneName = state.trustedTimezone,
+              state.trustedSessionID == runtimeSessionID,
+              let timezone = TimeZone(identifier: timezoneName),
+              uptime.isFinite,
+              anchorUptime.isFinite,
+              uptime >= anchorUptime else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timezone
+        let now = Date(timeIntervalSince1970: Double(serverTime) + uptime - anchorUptime)
+        return TrustedTimeContext(now: now, calendar: calendar)
+    }
+
+    private func commandTimeContext() throws -> TrustedTimeContext {
+        if let context = effectiveTimeContext(uptime: uptimeProvider()) { return context }
+        throw ServiceError.untrustedTime
     }
 }
 
@@ -350,4 +450,6 @@ public enum ServiceError: Error, Equatable {
     case invalidCommand
     case unknownCommand(String)
     case invalidTemporaryUnlock
+    case invalidTrustedTimezone
+    case untrustedTime
 }

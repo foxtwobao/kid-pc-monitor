@@ -38,11 +38,13 @@ def test_panel_password_can_be_loaded_from_file(tmp_path, monkeypatch):
 
 def test_healthcheck_does_not_require_panel_auth(monkeypatch):
     monkeypatch.setenv("KID_PC_PANEL_PASSWORD", "panel-secret")
+    monkeypatch.setenv("KID_PC_TIMEZONE", "Asia/Shanghai")
 
     response = app.test_client().get("/healthz")
 
     assert response.status_code == 200
     assert response.get_json()["status"] == "ok"
+    assert response.get_json()["timezone"] == "Asia/Shanghai"
 
 
 def test_public_base_url_uses_configured_external_url(monkeypatch):

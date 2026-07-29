@@ -52,10 +52,13 @@ def apply_agent_package(package: bytes, expected_sha256: str, program_dir: str |
         try:
             for name in ("src", "scripts"):
                 shutil.copytree(staging / name, prepared_root / name)
+            if (staging / "tzdata").exists():
+                shutil.copytree(staging / "tzdata", prepared_root / "tzdata")
             requirements = staging / "requirements.txt"
             if requirements.exists():
                 shutil.copy2(requirements, prepared_root / "requirements.txt")
-            for name in ("src", "scripts"):
+            names = ["src", "scripts"] + (["tzdata"] if (prepared_root / "tzdata").exists() else [])
+            for name in names:
                 destination = target / name
                 backup = target / f".{name}.previous"
                 if backup.exists():

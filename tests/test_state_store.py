@@ -17,6 +17,9 @@ def test_state_store_round_trips_json(tmp_path):
         unsent_event_cursor=4,
         helper_last_seen_at=None,
         temporary_unlock_until="2026-06-27T22:00:00+08:00",
+        trusted_server_time=1_782_562_800,
+        trusted_uptime_seconds=1234.5,
+        trusted_timezone="Asia/Shanghai",
     )
 
     store.save(state)
@@ -63,6 +66,9 @@ def test_state_rolls_usage_on_new_day():
         unsent_event_cursor=1,
         helper_last_seen_at="2026-06-26T20:00:00+08:00",
         temporary_unlock_until="2026-06-26T22:00:00+08:00",
+        trusted_server_time=1_782_562_800,
+        trusted_uptime_seconds=1234.5,
+        trusted_timezone="Asia/Shanghai",
     )
 
     rolled = state.for_today(today="2026-06-27")
@@ -72,6 +78,24 @@ def test_state_rolls_usage_on_new_day():
     assert rolled.active_lock_reason is None
     assert rolled.last_policy_version == 2
     assert rolled.temporary_unlock_until is None
+    assert rolled.trusted_server_time == 1_782_562_800
+    assert rolled.trusted_uptime_seconds == 1234.5
+    assert rolled.trusted_timezone == "Asia/Shanghai"
+
+
+def test_state_store_can_load_without_local_date_rollover(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    state = AgentState(
+        current_date="2045-01-01",
+        usage_seconds_by_user={"kid": 120},
+        active_lock_reason=None,
+        last_policy_version=7,
+        unsent_event_cursor=4,
+        helper_last_seen_at=None,
+    )
+    store.save(state)
+
+    assert store.load(rollover=False) == state
 
 
 def test_atomic_write_json_preserves_existing_file_when_replace_fails(tmp_path, monkeypatch):

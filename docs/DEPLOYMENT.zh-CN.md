@@ -43,6 +43,7 @@ Web 首页会分别显示 Windows 和 macOS 孩子端安装命令，可以直接
 git clone https://github.com/foxtwobao/kidone.git
 cd kid-pc-monitor
 cp .env.example .env
+# 编辑 .env，把 KID_PC_TIMEZONE 设置为家庭策略所在的 IANA 时区
 docker compose pull
 docker compose up -d --no-build
 docker compose ps
@@ -77,6 +78,16 @@ docker compose exec server cat /data/pairing.token
 curl http://127.0.0.1:5000/healthz
 docker compose ps
 ```
+
+`KID_PC_TIMEZONE` 是所有孩子端每日清零、睡眠时段和临时解锁使用的可信策略时区，
+例如中国大陆使用 `Asia/Shanghai`。它由服务端签名下发，客户端修改系统时间或时区
+不会改变策略判断。该值必须使用 IANA 时区名称；未配置时默认为 `UTC`。可以在健康
+检查响应的 `timezone` 字段确认当前生效值。
+
+客户端每次启动都会先通过 `/api/agent/time` 完成 challenge 绑定的签名校时。校时
+失败时不会根据客户端本地日期清空累计时间；包含睡眠时段或临时解锁的策略会按
+fail-closed 处理，直到重新取得可信时间。因此反向代理必须转发完整的
+`/api/agent/*` 路径。
 
 ### 数据持久化
 

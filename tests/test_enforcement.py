@@ -856,6 +856,112 @@ def test_service_core_reasserts_manual_lock_until_cleared(tmp_path):
     assert core.state.active_lock_reason is None
 
 
+def test_trusted_clock_ignores_local_date_changes(tmp_path):
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(__import__("json").dumps(make_policy(limit=120).to_dict()), encoding="utf-8")
+    uptime = {"value": 100.0}
+    local_now = {"value": datetime(2045, 1, 1, tzinfo=timezone.utc)}
+    server_now = datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc)
+    core = KidServiceCore(
+        policy_path=policy_path,
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "kid",
+        now_provider=lambda: local_now["value"],
+        helper_sender=lambda _message: None,
+        monotonic_provider=lambda: uptime["value"],
+        require_trusted_time=True,
+    )
+    core.synchronize_time(int(server_now.timestamp()), "UTC")
+
+    core.tick()
+    local_now["value"] = datetime(2055, 12, 31, 23, 59, tzinfo=timezone.utc)
+    uptime["value"] += 1
+    core.tick()
+
+    assert core.state.current_date == "2026-06-27"
+    assert core.state.usage_seconds_by_user["kid"] == 1
+    assert core.has_trusted_time is True
+
+
+def test_trusted_timezone_drives_bedtime(tmp_path):
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(__import__("json").dumps(make_policy(limit=None).to_dict()), encoding="utf-8")
+    messages = []
+    server_now = datetime(2026, 6, 27, 14, 0, tzinfo=timezone.utc)
+    core = KidServiceCore(
+        policy_path=policy_path,
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2045, 1, 1, tzinfo=timezone.utc),
+        helper_sender=messages.append,
+        monotonic_provider=lambda: 100.0,
+        require_trusted_time=True,
+    )
+    core.synchronize_time(int(server_now.timestamp()), "Asia/Shanghai")
+
+    core.tick()
+
+    assert messages[-1] == {"type": "lock", "reason": "bedtime", "users": ["kid"]}
+
+
+def test_missing_trusted_time_fails_closed_for_bedtime(tmp_path):
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(__import__("json").dumps(make_policy(limit=None).to_dict()), encoding="utf-8")
+    messages = []
+    core = KidServiceCore(
+        policy_path=policy_path,
+        state_path=tmp_path / "state.json",
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2045, 1, 1, tzinfo=timezone.utc),
+        helper_sender=messages.append,
+        monotonic_provider=lambda: 100.0,
+        require_trusted_time=True,
+    )
+
+    core.tick()
+
+    assert messages[-1] == {"type": "lock", "reason": "untrusted_time", "users": ["kid"]}
+    assert core.has_trusted_time is False
+
+
+def test_persisted_time_anchor_is_rejected_after_agent_restart(tmp_path):
+    policy_path = tmp_path / "policy.json"
+    state_path = tmp_path / "state.json"
+    policy_path.write_text(__import__("json").dumps(make_policy(limit=None).to_dict()), encoding="utf-8")
+    uptime = {"value": 100.0}
+    first = KidServiceCore(
+        policy_path=policy_path,
+        state_path=state_path,
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2045, 1, 1, tzinfo=timezone.utc),
+        helper_sender=lambda _message: None,
+        monotonic_provider=lambda: uptime["value"],
+        require_trusted_time=True,
+        runtime_session_id="first-session",
+    )
+    first.synchronize_time(
+        int(datetime(2026, 6, 27, 12, 0, tzinfo=timezone.utc).timestamp()),
+        "UTC",
+    )
+    uptime["value"] += 10
+
+    messages = []
+    restarted = KidServiceCore(
+        policy_path=policy_path,
+        state_path=state_path,
+        username_provider=lambda: "kid",
+        now_provider=lambda: datetime(2045, 1, 1, tzinfo=timezone.utc),
+        helper_sender=messages.append,
+        monotonic_provider=lambda: uptime["value"],
+        require_trusted_time=True,
+        runtime_session_id="second-session",
+    )
+    restarted.tick()
+
+    assert restarted.has_trusted_time is False
+    assert messages[-1] == {"type": "lock", "reason": "untrusted_time", "users": ["kid"]}
+
+
 def test_service_core_clears_stale_lock_reason_when_policy_no_longer_locks(tmp_path):
     sent_messages = []
     cleared = []

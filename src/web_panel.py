@@ -13,8 +13,9 @@ import hmac
 from datetime import datetime
 from urllib.request import urlopen
 from werkzeug.middleware.proxy_fix import ProxyFix
+from zoneinfo import ZoneInfo
 
-from src.agent_auth import NonceStore, sign_message, verify_message
+from src.agent_auth import AuthError, NonceStore, sign_message, verify_message
 from src.policy import Policy
 from src.state_store import atomic_write_json
 from src.version import AGENT_VERSION
@@ -46,6 +47,7 @@ RAW_BASE = os.environ.get("KID_PC_RAW_BASE", "https://raw.githubusercontent.com/
 AGENT_COMMANDS = {}
 AGENT_STATUSES = {}
 AGENT_POLL_NONCES = NonceStore()
+AGENT_TIME_NONCES = NonceStore()
 AGENT_GATEWAY_LOCK = threading.RLock()
 AGENT_OFFLINE_SECONDS = 45
 AGENT_PACKAGE_CACHE = {}
@@ -88,9 +90,44 @@ def public_base_url(fallback):
     return (configured or str(fallback)).rstrip("/")
 
 
+def policy_timezone_name():
+    name = os.environ.get("KID_PC_TIMEZONE", "UTC").strip() or "UTC"
+    ZoneInfo(name)
+    return name
+
+
+def trusted_time_body(challenge):
+    return {
+        "server_time": int(time.time()),
+        "timezone": policy_timezone_name(),
+        "challenge": challenge,
+    }
+
+
+def update_manifest_for_agent(agent_version, runtime, architecture):
+    if agent_version == AGENT_VERSION:
+        return None
+    if runtime == "swift":
+        try:
+            return swift_agent_update_manifest(architecture)
+        except (OSError, ValueError):
+            return None
+    _package, package_sha256 = agent_package()
+    public_base = public_base_url(request.url_root)
+    return {
+        "version": AGENT_VERSION,
+        "url": f"{public_base}/api/agent/package/{AGENT_VERSION}",
+        "sha256": package_sha256,
+    }
+
+
 @app.get("/healthz")
 def healthz():
-    return jsonify({"status": "ok", "version": AGENT_VERSION})
+    return jsonify({
+        "status": "ok",
+        "version": AGENT_VERSION,
+        "timezone": policy_timezone_name(),
+    })
 
 # Custom PC names (optional) - Add your kids' PC names here
 CUSTOM_PC_NAMES = {
@@ -656,6 +693,15 @@ def agent_package() -> tuple[bytes, str]:
                 if not path.is_file() or "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}:
                     continue
                 archive.write(path, path.relative_to(root).as_posix())
+        try:
+            import tzdata
+        except ImportError:
+            tzdata = None
+        if tzdata is not None:
+            tzdata_root = Path(tzdata.__file__).resolve().parent
+            for path in tzdata_root.rglob("*"):
+                if path.is_file() and path.suffix not in {".pyc", ".pyo"}:
+                    archive.write(path, (Path("tzdata") / path.relative_to(tzdata_root)).as_posix())
         archive.write(root / "requirements.txt", "requirements.txt")
     package = output.getvalue()
     cached = (package, hashlib.sha256(package).hexdigest())
@@ -1272,6 +1318,32 @@ def pair_child():
     })
 
 
+@app.route('/api/agent/time', methods=['POST'])
+def agent_time():
+    envelope = request.get_json(silent=True) or {}
+    untrusted_body = envelope.get("body") if isinstance(envelope, dict) else None
+    device_id = str((untrusted_body or {}).get("device_id") or "").strip()
+    secret_hex = device_secret_for_host(device_id)
+    if not device_id or not secret_hex:
+        return jsonify({"success": False, "error": "unknown device"}), 403
+    secret = bytes.fromhex(secret_hex)
+    try:
+        body = verify_message(
+            envelope,
+            secret,
+            now=None,
+            nonce_store=AGENT_TIME_NONCES,
+            max_skew_seconds=None,
+        )
+        challenge = str(body.get("challenge") or "")
+        if not 16 <= len(challenge) <= 128:
+            raise ValueError("invalid time challenge")
+        response_body = trusted_time_body(challenge)
+    except Exception as exc:
+        return jsonify({"success": False, "error": str(exc)}), 403
+    return jsonify(sign_message(response_body, secret, now=response_body["server_time"]))
+
+
 @app.route('/api/agent/poll', methods=['POST'])
 def agent_poll():
     envelope = request.get_json(silent=True) or {}
@@ -1283,6 +1355,27 @@ def agent_poll():
     secret = bytes.fromhex(secret_hex)
     try:
         body = verify_message(envelope, secret, now=None, nonce_store=AGENT_POLL_NONCES)
+    except AuthError as exc:
+        if str(exc) != "stale timestamp":
+            return jsonify({"success": False, "error": str(exc)}), 403
+        try:
+            body = verify_message(
+                envelope,
+                secret,
+                now=None,
+                nonce_store=AGENT_POLL_NONCES,
+                max_skew_seconds=None,
+            )
+            agent_version = str(body.get("agent_version") or "0.0.0")
+            runtime = str(body.get("runtime") or "python").strip().lower()
+            architecture = str(body.get("architecture") or "").strip().lower()
+            update = update_manifest_for_agent(agent_version, runtime, architecture)
+            if update is None:
+                raise AuthError("stale timestamp")
+            response_body = {"command": None, "update": update, "poll_after_seconds": 5}
+            return jsonify(sign_message(response_body, secret, now=int(envelope["timestamp"])))
+        except Exception as recovery_exc:
+            return jsonify({"success": False, "error": str(recovery_exc)}), 403
     except Exception as exc:
         return jsonify({"success": False, "error": str(exc)}), 403
 
@@ -1323,23 +1416,14 @@ def agent_poll():
     complete_agent_commands(device_id, body.get("results") or [])
     ensure_desired_policy_command(device_id, status)
     command = next_agent_command(device_id)
-    update = None
-    if agent_version != AGENT_VERSION:
-        if runtime == "swift":
-            try:
-                update = swift_agent_update_manifest(architecture)
-            except (OSError, ValueError):
-                update = None
-        else:
-            _package, package_sha256 = agent_package()
-            public_base = public_base_url(request.url_root)
-            update = {
-                "version": AGENT_VERSION,
-                "url": f"{public_base}/api/agent/package/{AGENT_VERSION}",
-                "sha256": package_sha256,
-            }
-    response_body = {"command": command, "update": update, "poll_after_seconds": 5}
-    return jsonify(sign_message(response_body, secret))
+    update = update_manifest_for_agent(agent_version, runtime, architecture)
+    response_body = {
+        "command": command,
+        "update": update,
+        "poll_after_seconds": 5,
+        **trusted_time_body(None),
+    }
+    return jsonify(sign_message(response_body, secret, now=response_body["server_time"]))
 
 
 @app.route('/api/agent/package/<version>', methods=['GET'])

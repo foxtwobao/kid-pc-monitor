@@ -39,6 +39,8 @@ def test_build_core_uses_interactive_username_provider(monkeypatch, tmp_path):
     core = windows_service.build_core()
 
     assert core.username_provider() == "kid"
+    assert core.require_trusted_time is True
+    assert core.monotonic_provider is windows_service.continuous_uptime
 
 
 def test_build_core_can_use_session_activity_tracker(monkeypatch, tmp_path):

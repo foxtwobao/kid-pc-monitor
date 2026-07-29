@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import time
+import threading
 import uuid
 from typing import Any
 
@@ -16,11 +17,16 @@ class AuthError(ValueError):
 @dataclass
 class NonceStore:
     seen: set[str] = field(default_factory=set)
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def accept(self, nonce: str) -> None:
-        if nonce in self.seen:
-            raise AuthError("replay detected")
-        self.seen.add(nonce)
+        with self.lock:
+            if nonce in self.seen:
+                raise AuthError("replay detected")
+            self.seen.add(nonce)
+            if len(self.seen) > 10_000:
+                self.seen.clear()
+                self.seen.add(nonce)
 
 
 def _canonical_payload(body: dict[str, Any], timestamp: int, nonce: str) -> bytes:
@@ -56,11 +62,11 @@ def verify_message(
     secret: bytes,
     now: int | None,
     nonce_store: NonceStore,
-    max_skew_seconds: int = 300,
+    max_skew_seconds: int | None = 300,
 ) -> dict[str, Any]:
     timestamp = int(envelope["timestamp"])
     current_time = int(now if now is not None else time.time())
-    if abs(current_time - timestamp) > max_skew_seconds:
+    if max_skew_seconds is not None and abs(current_time - timestamp) > max_skew_seconds:
         raise AuthError("stale timestamp")
     body = envelope["body"]
     nonce = envelope["nonce"]

@@ -6,6 +6,7 @@ from src.agent_auth import NonceStore, sign_message, verify_message
 from src.web_panel import (
     AGENT_COMMANDS,
     AGENT_STATUSES,
+    AGENT_TIME_NONCES,
     AGENT_VERSION,
     app,
     load_agent_commands,
@@ -26,6 +27,7 @@ def configure_gateway_files(tmp_path, monkeypatch):
     monkeypatch.setenv("KID_PC_DESIRED_POLICIES_FILE", str(tmp_path / "desired.json"))
     AGENT_COMMANDS.clear()
     AGENT_STATUSES.clear()
+    AGENT_TIME_NONCES.seen.clear()
     DESIRED_POLICIES.clear()
 
 
@@ -121,7 +123,61 @@ def test_authenticated_poll_receives_command_and_updates_cached_status(tmp_path,
         nonce_store=NonceStore(),
     )
     assert body["command"] == command
+    assert isinstance(body["server_time"], int)
+    assert body["timezone"] == "UTC"
     assert query_status("device-123")["current_user"] == "kid"
+
+
+def test_time_bootstrap_accepts_skewed_authenticated_request(tmp_path, monkeypatch):
+    configure_gateway_files(tmp_path, monkeypatch)
+    monkeypatch.setenv("KID_PC_TIMEZONE", "Asia/Shanghai")
+    app.test_client().post("/api/pair", json={
+        "token": "pair-me",
+        "device_id": "device-123",
+        "hostname": "kid-mac",
+        "secret": "ab" * 32,
+        "monitored_users": ["kid"],
+    })
+    secret = bytes.fromhex("ab" * 32)
+    challenge = "challenge-0123456789abcdef"
+    envelope = sign_message({
+        "device_id": "device-123",
+        "challenge": challenge,
+    }, secret, now=1)
+
+    response = app.test_client().post("/api/agent/time", json=envelope)
+
+    assert response.status_code == 200
+    body = verify_message(
+        response.get_json(),
+        secret,
+        now=1,
+        nonce_store=NonceStore(),
+        max_skew_seconds=None,
+    )
+    assert body["challenge"] == challenge
+    assert body["timezone"] == "Asia/Shanghai"
+    assert isinstance(body["server_time"], int)
+
+
+def test_time_bootstrap_rejects_invalid_signature(tmp_path, monkeypatch):
+    configure_gateway_files(tmp_path, monkeypatch)
+    app.test_client().post("/api/pair", json={
+        "token": "pair-me",
+        "device_id": "device-123",
+        "hostname": "kid-mac",
+        "secret": "ab" * 32,
+        "monitored_users": ["kid"],
+    })
+
+    response = app.test_client().post("/api/agent/time", json={
+        "body": {"device_id": "device-123", "challenge": "a" * 32},
+        "timestamp": 1,
+        "nonce": "bad",
+        "signature": "bad",
+    })
+
+    assert response.status_code == 403
 
 
 def test_poll_preserves_original_pairing_timestamp(tmp_path, monkeypatch):
@@ -235,6 +291,65 @@ def test_swift_agent_receives_native_update_manifest(tmp_path, monkeypatch):
     profile = load_device_profiles()["device-123"]
     assert profile["runtime"] == "swift"
     assert profile["architecture"] == "arm64"
+
+
+def test_stale_old_agent_receives_upgrade_only_response(tmp_path, monkeypatch):
+    configure_gateway_files(tmp_path, monkeypatch)
+    app.test_client().post("/api/pair", json={
+        "token": "pair-me",
+        "device_id": "device-123",
+        "hostname": "kid-mac",
+        "secret": "ab" * 32,
+        "platform": "macos",
+        "runtime": "swift",
+        "architecture": "arm64",
+    })
+    secret = bytes.fromhex("ab" * 32)
+    envelope = sign_message({
+        "device_id": "device-123",
+        "agent_version": "0.4.7",
+        "runtime": "swift",
+        "architecture": "arm64",
+        "status": {"current_user": "kid", "state": {}},
+        "results": [],
+    }, secret, now=1)
+    monkeypatch.setattr(
+        "src.web_panel.swift_agent_update_manifest",
+        lambda architecture: {
+            "version": AGENT_VERSION,
+            "url": f"https://downloads.example/kidpc-monitor-{architecture}",
+            "sha256": "c" * 64,
+        },
+    )
+
+    response = app.test_client().post("/api/agent/poll", json=envelope)
+
+    assert response.status_code == 200
+    body = verify_message(response.get_json(), secret, now=1, nonce_store=NonceStore())
+    assert body["command"] is None
+    assert body["update"]["version"] == AGENT_VERSION
+    assert "device-123" not in AGENT_STATUSES
+
+
+def test_stale_current_agent_is_rejected(tmp_path, monkeypatch):
+    configure_gateway_files(tmp_path, monkeypatch)
+    app.test_client().post("/api/pair", json={
+        "token": "pair-me",
+        "device_id": "device-123",
+        "hostname": "kid-mac",
+        "secret": "ab" * 32,
+    })
+    envelope = sign_message({
+        "device_id": "device-123",
+        "agent_version": AGENT_VERSION,
+        "status": {},
+        "results": [],
+    }, bytes.fromhex("ab" * 32), now=1)
+
+    response = app.test_client().post("/api/agent/poll", json=envelope)
+
+    assert response.status_code == 403
+    assert "stale timestamp" in response.get_json()["error"]
 
 
 def test_swift_update_manifest_reads_release_checksum(monkeypatch):

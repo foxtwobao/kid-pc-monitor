@@ -40,6 +40,25 @@ final class AuthTests: XCTestCase {
         XCTAssertThrowsError(try AgentAuth.verify(envelope, secret: Data("secret".utf8), now: 1000, nonceStore: store))
     }
 
+    func testTimeBootstrapCanVerifyWithoutLocalClock() throws {
+        let envelope = try AgentAuth.sign(
+            body: .object(["challenge": .string("abc")]),
+            secret: Data("secret".utf8),
+            now: 1,
+            nonce: "bootstrap"
+        )
+
+        let body = try AgentAuth.verify(
+            envelope,
+            secret: Data("secret".utf8),
+            now: 2_000_000_000,
+            nonceStore: NonceStore(),
+            maxSkewSeconds: nil
+        )
+
+        XCTAssertEqual(body, .object(["challenge": .string("abc")]))
+    }
+
     func testVersionComparisonIsNumeric() {
         XCTAssertTrue(isNewerVersion("1.10.0", than: "1.9.9"))
         XCTAssertTrue(isNewerVersion("2.0", than: "1.99.99"))

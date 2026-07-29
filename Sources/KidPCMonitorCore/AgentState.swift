@@ -8,6 +8,10 @@ public struct AgentState: Codable, Equatable, Sendable {
     public var unsentEventCursor: Int
     public var helperLastSeenAt: String?
     public var temporaryUnlockUntil: String?
+    public var trustedServerTime: Int64?
+    public var trustedUptimeSeconds: Double?
+    public var trustedTimezone: String?
+    public var trustedSessionID: String?
 
     enum CodingKeys: String, CodingKey {
         case currentDate = "current_date"
@@ -17,6 +21,10 @@ public struct AgentState: Codable, Equatable, Sendable {
         case unsentEventCursor = "unsent_event_cursor"
         case helperLastSeenAt = "helper_last_seen_at"
         case temporaryUnlockUntil = "temporary_unlock_until"
+        case trustedServerTime = "trusted_server_time"
+        case trustedUptimeSeconds = "trusted_uptime_seconds"
+        case trustedTimezone = "trusted_timezone"
+        case trustedSessionID = "trusted_session_id"
     }
 
     public init(
@@ -26,7 +34,11 @@ public struct AgentState: Codable, Equatable, Sendable {
         lastPolicyVersion: Int = 0,
         unsentEventCursor: Int = 0,
         helperLastSeenAt: String? = nil,
-        temporaryUnlockUntil: String? = nil
+        temporaryUnlockUntil: String? = nil,
+        trustedServerTime: Int64? = nil,
+        trustedUptimeSeconds: Double? = nil,
+        trustedTimezone: String? = nil,
+        trustedSessionID: String? = nil
     ) {
         self.currentDate = currentDate
         self.usageSecondsByUser = usageSecondsByUser
@@ -35,6 +47,10 @@ public struct AgentState: Codable, Equatable, Sendable {
         self.unsentEventCursor = unsentEventCursor
         self.helperLastSeenAt = helperLastSeenAt
         self.temporaryUnlockUntil = temporaryUnlockUntil
+        self.trustedServerTime = trustedServerTime
+        self.trustedUptimeSeconds = trustedUptimeSeconds
+        self.trustedTimezone = trustedTimezone
+        self.trustedSessionID = trustedSessionID
     }
 
     public static func `default`(now: Date = Date(), calendar: Calendar = .current) -> AgentState {
@@ -43,12 +59,45 @@ public struct AgentState: Codable, Equatable, Sendable {
 
     public func forToday(_ now: Date = Date(), calendar: Calendar = .current) -> AgentState {
         let today = Self.dayString(now, calendar: calendar)
-        guard currentDate != today else { return self }
-        return AgentState(
-            currentDate: today,
-            lastPolicyVersion: lastPolicyVersion,
-            unsentEventCursor: unsentEventCursor
-        )
+        if currentDate != today {
+            return AgentState(
+                currentDate: today,
+                lastPolicyVersion: lastPolicyVersion,
+                unsentEventCursor: unsentEventCursor,
+                trustedServerTime: trustedServerTime,
+                trustedUptimeSeconds: trustedUptimeSeconds,
+                trustedTimezone: trustedTimezone,
+                trustedSessionID: trustedSessionID
+            )
+        }
+
+        guard usageIsPossible else {
+            var repaired = self
+            repaired.usageSecondsByUser = [:]
+            return repaired
+        }
+        return self
+    }
+
+    public func repairingImpossibleUsage() -> AgentState {
+        guard usageIsPossible else {
+            var repaired = self
+            repaired.usageSecondsByUser = [:]
+            return repaired
+        }
+        return self
+    }
+
+    private var usageIsPossible: Bool {
+        let maximumUsage = 25 * 60 * 60
+        var totalUsage = 0
+        for seconds in usageSecondsByUser.values {
+            guard seconds >= 0 else { return false }
+            let (nextTotal, overflowed) = totalUsage.addingReportingOverflow(seconds)
+            guard !overflowed, nextTotal <= maximumUsage else { return false }
+            totalUsage = nextTotal
+        }
+        return true
     }
 
     public static func dayString(_ date: Date, calendar: Calendar = .current) -> String {
@@ -62,10 +111,16 @@ public final class StateStore {
 
     public init(url: URL) { self.url = url }
 
-    public func load(now: Date = Date()) throws -> AgentState {
-        guard FileManager.default.fileExists(atPath: url.path) else { return .default(now: now) }
+    public func load(now: Date? = Date()) throws -> AgentState {
+        guard FileManager.default.fileExists(atPath: url.path) else { return .default(now: now ?? Date()) }
         let data = try Data(contentsOf: url)
-        return try JSONDecoder.kidPC.decode(AgentState.self, from: data).forToday(now)
+        let stored = try JSONDecoder.kidPC.decode(AgentState.self, from: data)
+        let repaired = stored.repairingImpossibleUsage()
+        let current = now.map { repaired.forToday($0) } ?? repaired
+        if current != stored {
+            try save(current)
+        }
+        return current
     }
 
     public func save(_ state: AgentState) throws {

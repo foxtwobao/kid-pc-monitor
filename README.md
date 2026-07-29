@@ -343,7 +343,7 @@ The service should be running and `server.url` should contain the public parent 
 ### "Device stays offline"
 - Confirm the child can open the configured parent domain
 - Confirm the reverse proxy forwards `/api/agent/*`
-- Check that the parent and child system clocks are reasonably synchronized
+- Confirm the server health response reports the intended `timezone`; clients use signed server time and do not require their local clocks to match
 
 ### "Can't connect from phone"
 - Check the parent firewall allows the web panel or HTTPS reverse proxy port

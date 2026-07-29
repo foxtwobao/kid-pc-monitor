@@ -29,6 +29,7 @@ public final class AgentPoller {
     public typealias StatusProvider = () throws -> JSONValue
     public typealias CommandHandler = (JSONValue) throws -> JSONValue
     public typealias UpdateHandler = (JSONValue) async throws -> Void
+    public typealias TimeSyncHandler = (Int64, String) throws -> Void
 
     private let serverURL: URL
     private let deviceID: String
@@ -39,6 +40,7 @@ public final class AgentPoller {
     private let statusProvider: StatusProvider
     private let commandHandler: CommandHandler
     private let updateHandler: UpdateHandler?
+    private let timeSyncHandler: TimeSyncHandler?
     private let session: URLSession
     private let resultURL: URL?
     private let responseNonces = NonceStore()
@@ -55,6 +57,7 @@ public final class AgentPoller {
         statusProvider: @escaping StatusProvider,
         commandHandler: @escaping CommandHandler,
         updateHandler: UpdateHandler? = nil,
+        timeSyncHandler: TimeSyncHandler? = nil,
         session: URLSession = .shared,
         resultURL: URL? = nil
     ) throws {
@@ -67,6 +70,7 @@ public final class AgentPoller {
         self.statusProvider = statusProvider
         self.commandHandler = commandHandler
         self.updateHandler = updateHandler
+        self.timeSyncHandler = timeSyncHandler
         self.session = session
         self.resultURL = resultURL
         try loadResults()
@@ -95,7 +99,13 @@ public final class AgentPoller {
             throw PollerError.httpFailure((response as? HTTPURLResponse)?.statusCode ?? 0)
         }
         let responseEnvelope = try JSONDecoder.kidPC.decode(SignedEnvelope.self, from: data)
-        let responseBody = try AgentAuth.verify(responseEnvelope, secret: secret, nonceStore: responseNonces)
+        let responseBody = try AgentAuth.verify(
+            responseEnvelope,
+            secret: secret,
+            now: now,
+            nonceStore: responseNonces
+        )
+        try applyTrustedTime(responseBody, envelopeTimestamp: responseEnvelope.timestamp)
         if !sentResults.isEmpty {
             pendingResults.removeFirst(min(sentResults.count, pendingResults.count))
             sentResults.forEach { completedCommandIDs.remove($0.commandID) }
@@ -112,6 +122,47 @@ public final class AgentPoller {
             try execute(command)
         }
         return true
+    }
+
+    public func synchronizeTime(localNow: Int64 = Int64(Date().timeIntervalSince1970)) async throws {
+        let challenge = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let body: JSONValue = .object([
+            "device_id": .string(deviceID),
+            "challenge": .string(challenge),
+        ])
+        let envelope = try AgentAuth.sign(body: body, secret: secret, now: localNow)
+        var request = URLRequest(url: serverURL.appendingPathComponent("api/agent/time"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("KidPCMonitor/\(agentVersion) Swift", forHTTPHeaderField: "User-Agent")
+        request.httpBody = try JSONEncoder.kidPC.encode(envelope)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw PollerError.httpFailure((response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+        let responseEnvelope = try JSONDecoder.kidPC.decode(SignedEnvelope.self, from: data)
+        let responseBody = try AgentAuth.verify(
+            responseEnvelope,
+            secret: secret,
+            now: localNow,
+            nonceStore: responseNonces,
+            maxSkewSeconds: nil
+        )
+        guard responseBody.objectValue?["challenge"]?.stringValue == challenge else {
+            throw PollerError.invalidTimeResponse
+        }
+        try applyTrustedTime(responseBody, envelopeTimestamp: responseEnvelope.timestamp)
+    }
+
+    private func applyTrustedTime(_ body: JSONValue, envelopeTimestamp: Int64) throws {
+        guard let object = body.objectValue,
+              let serverTime = object["server_time"]?.intValue,
+              let timezone = object["timezone"]?.stringValue,
+              Int64(serverTime) == envelopeTimestamp else {
+            throw PollerError.invalidTimeResponse
+        }
+        try timeSyncHandler?(Int64(serverTime), timezone)
     }
 
     private func execute(_ command: JSONValue) throws {
@@ -165,4 +216,5 @@ private func versionParts(_ value: String) -> [Int] {
 public enum PollerError: Error, Equatable {
     case httpFailure(Int)
     case invalidCommand
+    case invalidTimeResponse
 }

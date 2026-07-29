@@ -2,7 +2,7 @@ import Foundation
 import KidPCMonitorCore
 
 enum AgentRuntime {
-    static let version = "0.4.7"
+    static let version = "0.4.8"
     private static let maximumHelperCommandBytes = 256 * 1024
     private static let maximumEventLogBytes = 1024 * 1024
 
@@ -20,23 +20,36 @@ enum AgentRuntime {
             statusProvider: { try core.status() },
             commandHandler: { try core.handleCommand($0) },
             updateHandler: BinaryUpdater.apply,
+            timeSyncHandler: core.synchronizeTime,
             resultURL: Paths.commandResults
         )
-        var nextPoll = Date.distantPast
+        var nextPollUptime: TimeInterval = 0
         var lastError = ""
         while true {
+            if !core.hasTrustedTime, ContinuousUptime.now() >= nextPollUptime {
+                do {
+                    try await poller.synchronizeTime()
+                    lastError = ""
+                } catch {
+                    let value = String(describing: error)
+                    if value != lastError { logEvent("agent.time_sync_failed", ["error": .string(value)]) }
+                    lastError = value
+                    nextPollUptime = ContinuousUptime.now() + TimeInterval(pollSeconds)
+                }
+            }
             do { try core.tick() }
             catch { logEvent("agent.tick_failed", ["error": .string(String(describing: error))]) }
-            if Date() >= nextPoll {
+            if core.hasTrustedTime, ContinuousUptime.now() >= nextPollUptime {
                 do {
-                    _ = try await poller.pollOnce()
+                    guard let now = core.trustedUnixTime() else { throw ServiceError.untrustedTime }
+                    _ = try await poller.pollOnce(now: now)
                     lastError = ""
                 } catch {
                     let value = String(describing: error)
                     if value != lastError { logEvent("agent.poll_failed", ["error": .string(value)]) }
                     lastError = value
                 }
-                nextPoll = Date().addingTimeInterval(TimeInterval(pollSeconds))
+                nextPollUptime = ContinuousUptime.now() + TimeInterval(pollSeconds)
             }
             try await Task.sleep(nanoseconds: 1_000_000_000)
         }
@@ -51,7 +64,8 @@ enum AgentRuntime {
             helperClearer: { try Data().write(to: Paths.helperCommands, options: .atomic) },
             sessionLocker: SystemCommands.lockActiveSession,
             shutdownSender: SystemCommands.scheduleShutdown,
-            eventLogger: { type, value in logEvent(type, value.objectValue ?? [:]) }
+            eventLogger: { type, value in logEvent(type, value.objectValue ?? [:]) },
+            requireTrustedTime: true
         )
     }
 

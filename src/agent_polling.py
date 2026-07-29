@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 from typing import Callable
 from urllib.request import Request, urlopen
+import uuid
 
 from src.agent_auth import NonceStore, sign_message, verify_message
 from src.agent_update import is_newer_version
@@ -26,7 +27,10 @@ class AgentPoller:
         update_handler: Callable[[dict], None] | None = None,
         result_path: str | Path | None = None,
         agent_version: str = AGENT_VERSION,
-        now: Callable[[], int] | None = None,
+        now: Callable[[], int | None] | None = None,
+        time_transport: Transport | None = None,
+        time_handler: Callable[[int, str], None] | None = None,
+        local_now: Callable[[], int] | None = None,
     ):
         self.server_url = server_url.rstrip("/")
         self.device_id = device_id
@@ -37,6 +41,9 @@ class AgentPoller:
         self.update_handler = update_handler or (lambda _manifest: None)
         self.agent_version = agent_version
         self.now = now or (lambda: int(time.time()))
+        self.time_transport = time_transport or self._http_time_transport
+        self.time_handler = time_handler
+        self.local_now = local_now or (lambda: int(time.time()))
         self.response_nonces = NonceStore()
         self.pending_results: list[dict] = []
         self.completed_command_ids: set[str] = set()
@@ -73,7 +80,20 @@ class AgentPoller:
         with urlopen(request, timeout=30) as response:
             return json.loads(response.read().decode("utf-8"))
 
+    def _http_time_transport(self, envelope: dict) -> dict:
+        request = Request(
+            f"{self.server_url}/api/agent/time",
+            data=json.dumps(envelope).encode("utf-8"),
+            headers={"Content-Type": "application/json", "User-Agent": f"KidPCMonitor/{self.agent_version}"},
+            method="POST",
+        )
+        with urlopen(request, timeout=30) as response:
+            return json.loads(response.read().decode("utf-8"))
+
     def poll_once(self) -> bool:
+        now = self.now()
+        if now is None:
+            raise ValueError("trusted time is unavailable")
         sent_results = list(self.pending_results)
         request_body = {
             "device_id": self.device_id,
@@ -81,13 +101,14 @@ class AgentPoller:
             "status": self.status_provider(),
             "results": sent_results,
         }
-        response_envelope = self.transport(sign_message(request_body, self.secret, now=self.now()))
+        response_envelope = self.transport(sign_message(request_body, self.secret, now=now))
         response = verify_message(
             response_envelope,
             self.secret,
-            now=self.now(),
+            now=now,
             nonce_store=self.response_nonces,
         )
+        self._apply_trusted_time(response, response_envelope)
         if sent_results:
             self.pending_results = self.pending_results[len(sent_results):]
             self.completed_command_ids.difference_update(
@@ -103,6 +124,39 @@ class AgentPoller:
         if command:
             self._execute_command(command)
         return True
+
+    def synchronize_time(self) -> bool:
+        challenge = uuid.uuid4().hex
+        request_body = {"device_id": self.device_id, "challenge": challenge}
+        response_envelope = self.time_transport(
+            sign_message(request_body, self.secret, now=self.local_now())
+        )
+        response = verify_message(
+            response_envelope,
+            self.secret,
+            now=self.local_now(),
+            nonce_store=self.response_nonces,
+            max_skew_seconds=None,
+        )
+        if response.get("challenge") != challenge:
+            raise ValueError("invalid time challenge")
+        self._apply_trusted_time(response, response_envelope, required=True)
+        return True
+
+    def _apply_trusted_time(self, response: dict, envelope: dict, required: bool = False) -> None:
+        if self.time_handler is None and not required:
+            return
+        server_time = response.get("server_time")
+        timezone_name = response.get("timezone")
+        if (
+            not isinstance(server_time, int)
+            or not isinstance(timezone_name, str)
+            or server_time != int(envelope.get("timestamp", -1))
+        ):
+            raise ValueError("invalid trusted time response")
+        if self.time_handler is None:
+            raise ValueError("trusted time handler is unavailable")
+        self.time_handler(server_time, timezone_name)
 
     def _execute_command(self, command: dict) -> None:
         command_id = str(command["id"])
@@ -138,9 +192,21 @@ def run_polling_loop(
     while True:
         if refresh is not None:
             refresh()
+        now = time.monotonic()
+        requires_trusted_time = bool(getattr(core, "require_trusted_time", False))
+        if requires_trusted_time and not core.has_trusted_time and now >= next_poll_at:
+            try:
+                poller.synchronize_time()
+                last_error = None
+            except Exception as exc:
+                error_value = str(exc)
+                if error_handler is not None and error_value != last_error:
+                    error_handler(exc)
+                last_error = error_value
+                next_poll_at = time.monotonic() + poll_interval_seconds
         core.tick()
         now = time.monotonic()
-        if now >= next_poll_at:
+        if now >= next_poll_at and (not requires_trusted_time or core.has_trusted_time):
             try:
                 poller.poll_once()
                 delay = 0 if poller.pending_results else poll_interval_seconds
