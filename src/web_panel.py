@@ -784,6 +784,11 @@ def temporary_unlock_from_status(status):
         deadline = datetime.fromisoformat(unlock_until)
     except ValueError:
         return str(unlock_until)
+    policy_timezone = ZoneInfo(policy_timezone_name())
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=policy_timezone)
+    else:
+        deadline = deadline.astimezone(policy_timezone)
     return f"Until {deadline:%H:%M} today"
 
 

@@ -83,12 +83,15 @@ def test_time_remaining_from_status_treats_zero_limit_as_zero_remaining():
     assert time_remaining_from_status(status) == "0 minutes"
 
 
-def test_temporary_unlock_from_status_formats_active_deadline():
-    status = {
-        "state": {"temporary_unlock_until": "2026-07-04T21:00:00+08:00"},
-    }
+def test_temporary_unlock_from_status_formats_deadline_in_policy_timezone(monkeypatch):
+    monkeypatch.setenv("KID_PC_TIMEZONE", "Asia/Shanghai")
 
-    assert temporary_unlock_from_status(status) == "Until 21:00 today"
+    assert temporary_unlock_from_status({
+        "state": {"temporary_unlock_until": "2026-07-04T21:00:00+08:00"},
+    }) == "Until 21:00 today"
+    assert temporary_unlock_from_status({
+        "state": {"temporary_unlock_until": "2026-07-04T13:00:00Z"},
+    }) == "Until 21:00 today"
 
 
 def test_temporary_unlock_from_status_handles_missing_deadline():
@@ -237,7 +240,9 @@ def test_account_usage_treats_zero_limit_as_zero_remaining():
     ]
 
 
-def test_client_status_from_status_distinguishes_active_locked_and_offline():
+def test_client_status_from_status_distinguishes_active_locked_and_offline(monkeypatch):
+    monkeypatch.setenv("KID_PC_TIMEZONE", "Asia/Shanghai")
+
     assert client_status_from_status(None) == "Offline"
     assert client_status_from_status({"current_user": "DESKTOP\\kid", "state": {}}) == "Active"
     assert client_status_from_status({"current_user": "", "state": {}}) == "Locked/Disconnected"
@@ -294,9 +299,10 @@ def test_apply_status_sets_current_user_monitoring_flag():
     assert pc_info["monitored_user_status"] == "No monitored user active"
 
 
-def test_apply_status_sets_temporary_unlock_display():
+def test_apply_status_sets_temporary_unlock_display(monkeypatch):
     from src.web_panel import apply_status_to_pc_info
 
+    monkeypatch.setenv("KID_PC_TIMEZONE", "Asia/Shanghai")
     pc_info = {}
     status = {
         "policy": {"monitored_users": ["Phil"], "daily_limit_minutes": 1, "bedtime_windows": []},
@@ -998,6 +1004,7 @@ def test_locked_control_page_shows_unlock_action(monkeypatch):
 
 
 def test_control_page_shows_temporary_unlock_deadline(monkeypatch):
+    monkeypatch.setenv("KID_PC_TIMEZONE", "Asia/Shanghai")
     discovered_pcs.clear()
     discovered_pcs["192.168.31.44"] = {"hostname": "kid-laptop", "locked": False}
     monkeypatch.setattr(
