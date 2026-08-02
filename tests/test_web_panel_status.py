@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from src.web_panel import (
     DEVICE_SECRETS,
@@ -26,10 +27,12 @@ from src.web_panel import (
     update_desired_policy,
     sync_pending_command,
     account_usage_rows_from_status,
+    apply_status_to_pc_info,
     client_status_from_status,
     temporary_unlock_from_status,
     today_usage_from_status,
     time_remaining_from_status,
+    status_snapshot_is_from_today,
     app,
 )
 
@@ -42,6 +45,47 @@ def test_time_remaining_from_status_uses_daily_limit_and_usage():
     }
 
     assert time_remaining_from_status(status) == "30 minutes"
+
+
+def test_offline_same_day_status_keeps_last_reported_usage(monkeypatch):
+    monkeypatch.setenv("KID_PC_TIMEZONE", "Asia/Shanghai")
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    seen_at = (now - timedelta(minutes=3)).timestamp()
+    status = {
+        "policy": {"daily_limit_minutes": 60, "bedtime_windows": [], "monitored_users": ["kid"]},
+        "state": {
+            "current_date": now.date().isoformat(),
+            "usage_seconds_by_user": {"kid": 30 * 60},
+        },
+        "current_user": "kid",
+    }
+    pc_info = {"monitored_users": ["kid"]}
+
+    apply_status_to_pc_info(pc_info, status, online=False, seen_at=seen_at)
+
+    assert pc_info["client_status"] == "Offline"
+    assert pc_info["today_usage"] == "30m"
+    assert pc_info["usage_as_of"] == (now - timedelta(minutes=3)).strftime("%H:%M")
+    assert pc_info["account_usage_rows"][0]["today_usage"] == "30m"
+    assert pc_info["account_usage_rows"][0]["time_remaining"] == "-"
+    assert "current_user" not in pc_info
+
+
+def test_previous_day_snapshot_is_not_shown_as_today(monkeypatch):
+    monkeypatch.setenv("KID_PC_TIMEZONE", "Asia/Shanghai")
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    yesterday = now - timedelta(days=1)
+    status = {
+        "policy": {"daily_limit_minutes": 60, "bedtime_windows": [], "monitored_users": ["kid"]},
+        "state": {"current_date": yesterday.date().isoformat(), "usage_seconds_by_user": {"kid": 3600}},
+    }
+    pc_info = {"monitored_users": ["kid"]}
+
+    assert status_snapshot_is_from_today(status, now=now) is False
+    apply_status_to_pc_info(pc_info, status, online=False, seen_at=yesterday.timestamp())
+    assert pc_info["today_usage"] == "0m"
+    assert pc_info["account_usage_rows"] == []
+    assert "usage_as_of" not in pc_info
 
 
 def test_time_remaining_from_status_rounds_positive_partial_minutes_up():

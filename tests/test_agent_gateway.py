@@ -10,9 +10,12 @@ from src.web_panel import (
     AGENT_VERSION,
     app,
     load_agent_commands,
+    load_agent_statuses,
     load_device_profiles,
     queue_agent_command,
     query_status,
+    query_status_snapshot,
+    record_agent_status,
     DESIRED_POLICIES,
     save_desired_policies,
     swift_agent_update_manifest,
@@ -24,11 +27,29 @@ def configure_gateway_files(tmp_path, monkeypatch):
     monkeypatch.setenv("KID_PC_DEVICE_SECRETS_FILE", str(tmp_path / "secrets.json"))
     monkeypatch.setenv("KID_PC_DEVICE_PROFILES_FILE", str(tmp_path / "profiles.json"))
     monkeypatch.setenv("KID_PC_AGENT_COMMANDS_FILE", str(tmp_path / "commands.json"))
+    monkeypatch.setenv("KID_PC_AGENT_STATUSES_FILE", str(tmp_path / "statuses.json"))
     monkeypatch.setenv("KID_PC_DESIRED_POLICIES_FILE", str(tmp_path / "desired.json"))
     AGENT_COMMANDS.clear()
     AGENT_STATUSES.clear()
     AGENT_TIME_NONCES.seen.clear()
     DESIRED_POLICIES.clear()
+
+
+def test_agent_status_snapshot_persists_after_device_goes_offline(tmp_path, monkeypatch):
+    configure_gateway_files(tmp_path, monkeypatch)
+    statuses_file = tmp_path / "statuses.json"
+    status = {
+        "current_user": "kid",
+        "state": {"current_date": "2026-08-02", "usage_seconds_by_user": {"kid": 1800}},
+    }
+    record_agent_status("device-123", status, seen_at=100, statuses_file=statuses_file)
+
+    AGENT_STATUSES.clear()
+    load_agent_statuses(statuses_file)
+    monkeypatch.setattr("src.web_panel.time.time", lambda: 146)
+
+    assert query_status("device-123") is None
+    assert query_status_snapshot("device-123")["status"] == status
 
 
 def test_pairing_uses_stable_device_id_and_records_current_ip(tmp_path, monkeypatch):

@@ -14,6 +14,7 @@ def test_parent_bootstrap_prints_child_one_liner():
     assert 'export KID_PC_PUBLIC_URL="$PUBLIC_URL"' in script
     assert 'PUBLIC_URL="${KID_PC_PUBLIC_URL:-http://${PARENT_IP}:${PANEL_PORT}}"' in script
     assert "KID_PC_AGENT_COMMANDS_FILE" in script
+    assert "KID_PC_AGENT_STATUSES_FILE" in script
     assert "KID_PC_PANEL_PASSWORD" in script
     assert "panel.password" in script
     assert "stop_existing_parent_panel" in script

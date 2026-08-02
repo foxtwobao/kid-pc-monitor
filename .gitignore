@@ -36,6 +36,7 @@ pc_control_state.json
 config_local.py
 pending_commands.json
 agent_commands.json
+agent_statuses.json
 desired_policies.json
 device_profiles.json
 device_secrets.json

@@ -43,6 +43,7 @@ DEVICE_PROFILES_FILE = os.environ.get("KID_PC_DEVICE_PROFILES_FILE", default_dat
 PAIRING_TOKEN_FILE = os.environ.get("KID_PC_PAIRING_TOKEN_FILE", default_data_file("pairing.token"))
 PANEL_PASSWORD_FILE = os.environ.get("KID_PC_PANEL_PASSWORD_FILE", default_data_file("panel.password"))
 AGENT_COMMANDS_FILE = os.environ.get("KID_PC_AGENT_COMMANDS_FILE", default_data_file("agent_commands.json"))
+AGENT_STATUSES_FILE = os.environ.get("KID_PC_AGENT_STATUSES_FILE", default_data_file("agent_statuses.json"))
 RAW_BASE = os.environ.get("KID_PC_RAW_BASE", "https://raw.githubusercontent.com/foxtwobao/kidone/main")
 AGENT_COMMANDS = {}
 AGENT_STATUSES = {}
@@ -584,6 +585,53 @@ def load_agent_commands(commands_file=None):
     return AGENT_COMMANDS
 
 
+def load_agent_statuses(statuses_file=None):
+    path = os.fspath(statuses_file or os.environ.get("KID_PC_AGENT_STATUSES_FILE", AGENT_STATUSES_FILE))
+    if not os.path.exists(path):
+        AGENT_STATUSES.clear()
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    valid = {
+        str(device_id): runtime
+        for device_id, runtime in data.items()
+        if isinstance(runtime, dict) and isinstance(runtime.get("status"), dict)
+    } if isinstance(data, dict) else {}
+    AGENT_STATUSES.clear()
+    AGENT_STATUSES.update(valid)
+    return AGENT_STATUSES
+
+
+def save_agent_statuses(statuses_file=None):
+    atomic_write_json(
+        statuses_file or os.environ.get("KID_PC_AGENT_STATUSES_FILE", AGENT_STATUSES_FILE),
+        AGENT_STATUSES,
+    )
+
+
+def record_agent_status(device_id, status, *, seen_at=None, statuses_file=None, **metadata):
+    identifier = str(device_id)
+    now = float(time.time() if seen_at is None else seen_at)
+    with AGENT_GATEWAY_LOCK:
+        previous = AGENT_STATUSES.get(identifier, {})
+        runtime = {
+            "status": dict(status),
+            "seen_at": now,
+            **{key: value for key, value in metadata.items() if value is not None},
+        }
+        last_persisted_at = float(previous.get("persisted_at", 0))
+        if last_persisted_at:
+            runtime["persisted_at"] = last_persisted_at
+        AGENT_STATUSES[identifier] = runtime
+        if not last_persisted_at or now - last_persisted_at >= 30:
+            runtime["persisted_at"] = now
+            save_agent_statuses(statuses_file)
+    return runtime
+
+
 def save_agent_commands(commands_file=None):
     atomic_write_json(
         commands_file or os.environ.get("KID_PC_AGENT_COMMANDS_FILE", AGENT_COMMANDS_FILE),
@@ -734,6 +782,7 @@ def swift_agent_update_manifest(architecture, version=AGENT_VERSION, opener=urlo
 load_pending_commands()
 load_desired_policies()
 load_agent_commands()
+load_agent_statuses()
 
 
 def send_signed_body(host, body, port=9999):
@@ -750,6 +799,34 @@ def query_status(ip, port=9999):
     if time.time() - float(runtime.get("seen_at", 0)) > AGENT_OFFLINE_SECONDS:
         return None
     return runtime.get("status")
+
+
+def query_status_snapshot(ip):
+    with AGENT_GATEWAY_LOCK:
+        runtime = AGENT_STATUSES.get(str(ip))
+        return dict(runtime) if runtime else None
+
+
+def status_snapshot_is_from_today(status, seen_at=None, now=None):
+    timezone = ZoneInfo(policy_timezone_name())
+    current = now or datetime.now(timezone)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone)
+    else:
+        current = current.astimezone(timezone)
+    reported_date = (status.get("state") or {}).get("current_date")
+    if reported_date:
+        return str(reported_date) == current.date().isoformat()
+    if seen_at is None:
+        return False
+    return datetime.fromtimestamp(float(seen_at), timezone).date() == current.date()
+
+
+def format_status_reported_at(seen_at, include_date=False):
+    if seen_at is None:
+        return None
+    reported = datetime.fromtimestamp(float(seen_at), ZoneInfo(policy_timezone_name()))
+    return reported.strftime("%Y-%m-%d %H:%M" if include_date else "%H:%M")
 
 
 def time_remaining_from_status(status):
@@ -1018,7 +1095,7 @@ def apply_desired_policy_to_pc_info(ip, pc_info):
     return pc_info
 
 
-def apply_status_to_pc_info(pc_info, status, ip=None):
+def apply_status_to_pc_info(pc_info, status, ip=None, online=True, seen_at=None):
     if not status:
         pc_info["client_status"] = "Offline"
         pc_info["status"] = "offline"
@@ -1030,8 +1107,46 @@ def apply_status_to_pc_info(pc_info, status, ip=None):
             list(pc_info.get("available_users", [])) + list(pc_info.get("monitored_users", []))
         )
         pc_info["account_usage_rows"] = []
+        pc_info.pop("usage_as_of", None)
+        pc_info.pop("last_reported_at", None)
         if ip:
             apply_desired_policy_to_pc_info(ip, pc_info)
+        return pc_info
+
+    if not online:
+        pc_info["client_status"] = "Offline"
+        pc_info["status"] = "offline"
+        pc_info["locked"] = False
+        pc_info.pop("current_user", None)
+        pc_info.pop("temporary_unlock", None)
+        pc_info["current_user_is_monitored"] = False
+        pc_info["monitored_user_status"] = "No monitored user active"
+        pc_info["last_reported_at"] = format_status_reported_at(seen_at, include_date=True)
+        if ip:
+            apply_desired_policy_to_pc_info(ip, pc_info)
+        if status_snapshot_is_from_today(status, seen_at=seen_at):
+            offline_status = dict(status)
+            offline_status["current_user"] = None
+            pc_info["today_usage"] = today_usage_from_status(
+                offline_status,
+                pc_info.get("monitored_users"),
+            )
+            pc_info["usage_as_of"] = format_status_reported_at(seen_at)
+            pc_info["account_usage_rows"] = account_usage_rows_from_status(
+                offline_status,
+                list(pc_info.get("available_users", [])) + list(pc_info.get("monitored_users", [])),
+            )
+            for row in pc_info["account_usage_rows"]:
+                row["time_remaining"] = "-"
+        else:
+            pc_info["today_usage"] = "0m"
+            pc_info["account_usage_rows"] = []
+            pc_info.pop("usage_as_of", None)
+        pc_info["time_remaining"] = None
+        pc_info["monitored_user_candidates"] = monitored_user_candidates_from_status(
+            status,
+            list(pc_info.get("available_users", [])) + list(pc_info.get("monitored_users", [])),
+        )
         return pc_info
 
     policy = status.get("policy") or {}
@@ -1067,6 +1182,8 @@ def apply_status_to_pc_info(pc_info, status, ip=None):
     pc_info["time_remaining"] = time_remaining_from_status(status)
     pc_info["temporary_unlock"] = temporary_unlock_from_status(status)
     pc_info["today_usage"] = today_usage_from_status(status, pc_info.get("monitored_users"))
+    pc_info.pop("usage_as_of", None)
+    pc_info.pop("last_reported_at", None)
     if ip and str(ip) in PENDING_COMMANDS:
         apply_desired_policy_to_pc_info(ip, pc_info)
     return pc_info
@@ -1122,6 +1239,17 @@ def scan_for_servers(port=9999):
     last_scan_time = datetime.now()
     return discovered_pcs
 
+
+def display_status(ip):
+    status = query_status(ip)
+    if status is not None:
+        snapshot = query_status_snapshot(ip)
+        return status, True, snapshot.get("seen_at") if snapshot else None
+    snapshot = query_status_snapshot(ip)
+    if not snapshot:
+        return None, False, None
+    return snapshot.get("status"), False, snapshot.get("seen_at")
+
 def send_command(host, command, port=9999):
     """Send a command to the remote PC"""
     body = command_body_from_legacy(command)
@@ -1151,8 +1279,8 @@ def index():
     for ip in list(discovered_pcs.keys()):
         if ip not in discovered_pcs:
             continue
-        status = query_status(ip)
-        apply_status_to_pc_info(discovered_pcs[ip], status, ip=ip)
+        status, online, seen_at = display_status(ip)
+        apply_status_to_pc_info(discovered_pcs[ip], status, ip=ip, online=online, seen_at=seen_at)
         discovered_pcs[ip]['pending_sync'] = ip in PENDING_COMMANDS
 
     parent_url = public_base_url(request.url_root)
@@ -1173,8 +1301,8 @@ def control(ip):
     """Control page for a specific PC"""
     pc_info = discovered_pcs.get(ip, {'hostname': 'Unknown', 'status': 'unknown'})
     sync_pending_command(ip)
-    status = query_status(ip)
-    apply_status_to_pc_info(pc_info, status, ip=ip)
+    status, online, seen_at = display_status(ip)
+    apply_status_to_pc_info(pc_info, status, ip=ip, online=online, seen_at=seen_at)
     pc_info['pending_sync'] = ip in PENDING_COMMANDS
 
     return render_template_string(CONTROL_TEMPLATE, ip=ip, pc_info=pc_info)
@@ -1389,14 +1517,14 @@ def agent_poll():
     runtime = str(body.get("runtime") or "python").strip().lower()
     architecture = str(body.get("architecture") or "").strip().lower()
     last_ip = str(request.remote_addr or "")
-    AGENT_STATUSES[device_id] = {
-        "status": status,
-        "seen_at": time.time(),
-        "agent_version": agent_version,
-        "runtime": runtime,
-        "architecture": architecture,
-        "last_ip": last_ip,
-    }
+    record_agent_status(
+        device_id,
+        status,
+        agent_version=agent_version,
+        runtime=runtime,
+        architecture=architecture,
+        last_ip=last_ip,
+    )
     profiles = update_device_profile_runtime(
         device_id,
         last_ip,
@@ -1571,7 +1699,7 @@ INDEX_TEMPLATE = '''
                 </div>
                 <div class="device-data device-agent">
                     <span class="data-label">Today / Agent</span>
-                    <span class="data-value">{{ info.get('today_usage', '0m') }}{% if info.get('agent_version') %} · {{ info.agent_version }}{% endif %}</span>
+                    <span class="data-value">{{ info.get('today_usage', '0m') }}{% if info.get('usage_as_of') %} as of {{ info.usage_as_of }}{% endif %}{% if info.get('agent_version') %} · {{ info.agent_version }}{% endif %}</span>
                 </div>
                 <svg class="icon device-chevron" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#chevron-right"></use></svg>
             </a>
@@ -1675,6 +1803,7 @@ CONTROL_TEMPLATE = '''
                     {% if pc_info.get('current_user') %}<span>Current user: {{ pc_info.current_user }}</span>{% endif %}
                     {% if pc_info.get('platform') %}<span>{{ pc_info.platform|capitalize }}</span>{% endif %}
                     {% if pc_info.get('agent_version') %}<span>Agent {{ pc_info.agent_version }}</span>{% endif %}
+                    {% if pc_info.get('last_reported_at') %}<span>Last report: {{ pc_info.last_reported_at }}</span>{% endif %}
                 </div>
             </div>
         </section>
@@ -1696,7 +1825,7 @@ CONTROL_TEMPLATE = '''
                 <div class="summary-value">{{ pc_info.get('monitored_user_status', 'No monitored user active') }}</div>
             </div>
             <div class="summary-item">
-                <span class="summary-label">Today usage</span>
+                <span class="summary-label">Today usage{% if pc_info.get('usage_as_of') %} as of {{ pc_info.usage_as_of }}{% endif %}</span>
                 <div class="summary-value">{{ pc_info.get('today_usage', '0m') }}</div>
             </div>
             <div class="summary-item">
@@ -1749,7 +1878,7 @@ CONTROL_TEMPLATE = '''
                     <div class="panel-header">
                         <div>
                             <h2>Account Usage</h2>
-                            <p>Today across reported Windows or macOS sessions.</p>
+                            <p>{% if pc_info.get('usage_as_of') %}Snapshot as of {{ pc_info.usage_as_of }}.{% else %}Today across reported Windows or macOS sessions.{% endif %}</p>
                         </div>
                         <svg class="icon icon-lg muted" aria-hidden="true"><use href="{{ url_for('static', filename='icons.svg') }}#clock"></use></svg>
                     </div>

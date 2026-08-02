@@ -99,6 +99,7 @@ Compose 使用命名卷 `kid-pc-monitor-data` 保存：
 - `device_profiles.json`
 - `desired_policies.json`
 - `agent_commands.json`
+- `agent_statuses.json`（客户端最后一次状态和当日用量快照）
 - `pending_commands.json`
 
 重新构建或替换容器不会丢失这些数据。删除服务时不要执行
@@ -150,7 +151,7 @@ docker compose up -d --no-build
 
 ```bash
 for file in panel.password pairing.token device_secrets.json device_profiles.json \
-  desired_policies.json agent_commands.json pending_commands.json; do
+  desired_policies.json agent_commands.json agent_statuses.json pending_commands.json; do
   [ ! -f "$HOME/.kid-pc-monitor/app/$file" ] || \
     docker compose cp "$HOME/.kid-pc-monitor/app/$file" "server:/data/$file"
 done
@@ -323,6 +324,8 @@ C:\ProgramData\KidPCMonitor\policy.json
 ```
 
 因此孩子电脑断网后，仍会按最后一次成功下发的策略继续管控。
+服务端会保留客户端最后一次上报的状态；设备离线时，页面仍显示当天截至该次
+上报的累计用量，并明确标注快照时间。跨天后不会把前一天用量显示为当天用量。
 
 ## 升级
 
