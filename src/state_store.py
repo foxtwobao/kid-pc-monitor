@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import date
 import json
+import os
 from pathlib import Path
 import tempfile
 
@@ -94,19 +95,35 @@ class AgentState:
 class StateStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
+        self.backup_path = self.path.with_name(f"{self.path.name}.bak")
+
+    @staticmethod
+    def _read(path: Path) -> AgentState:
+        with path.open("r", encoding="utf-8-sig") as handle:
+            return AgentState.from_dict(json.load(handle))
 
     def load(self, rollover: bool = True) -> AgentState:
-        if not self.path.exists():
+        if not self.path.exists() and not self.backup_path.exists():
             return AgentState.default()
-        with self.path.open("r", encoding="utf-8-sig") as handle:
-            stored = AgentState.from_dict(json.load(handle))
+        recovered = False
+        try:
+            stored = self._read(self.path)
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError, AttributeError):
+            stored = self._read(self.backup_path)
+            recovered = True
         current = stored.for_today() if rollover else stored.repair_impossible_usage()
-        if current != stored:
+        if recovered or current != stored:
             self.save(current)
         return current
 
     def save(self, state: AgentState) -> None:
-        atomic_write_json(self.path, state.to_dict())
+        data = state.to_dict()
+        atomic_write_json(self.path, data)
+        try:
+            atomic_write_json(self.backup_path, data)
+        except OSError:
+            # The primary state is already durable; a failed backup must not stop enforcement.
+            pass
 
 
 def atomic_write_json(path: str | Path, data: dict) -> None:
@@ -122,6 +139,8 @@ def atomic_write_json(path: str | Path, data: dict) -> None:
         ) as handle:
             json.dump(data, handle, indent=2, sort_keys=True)
             handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
             temp_name = handle.name
         Path(temp_name).replace(target)
     except Exception:

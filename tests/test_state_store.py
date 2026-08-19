@@ -35,6 +35,42 @@ def test_state_store_returns_default_when_missing(tmp_path):
     assert state.last_policy_version == 0
 
 
+def test_state_store_save_keeps_recovery_backup(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    state = AgentState.default()
+
+    store.save(state)
+
+    assert json.loads(store.backup_path.read_text(encoding="utf-8")) == state.to_dict()
+
+
+def test_state_store_recovers_corrupt_primary_from_backup(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    state = AgentState(
+        current_date=date.today().isoformat(),
+        usage_seconds_by_user={"kid": 3600},
+        active_lock_reason="manual",
+        last_policy_version=119,
+        unsent_event_cursor=1096,
+        helper_last_seen_at=None,
+    )
+    store.save(state)
+    store.path.write_bytes(b"\x00" * 449)
+
+    assert store.load() == state
+    assert json.loads(store.path.read_text(encoding="utf-8")) == state.to_dict()
+
+
+def test_state_store_recovers_missing_primary_from_backup(tmp_path):
+    store = StateStore(tmp_path / "state.json")
+    state = AgentState.default()
+    store.save(state)
+    store.path.unlink()
+
+    assert store.load() == state
+    assert store.path.exists()
+
+
 def test_state_store_loads_utf8_bom_json(tmp_path):
     path = tmp_path / "state.json"
     path.write_text(
